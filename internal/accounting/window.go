@@ -38,3 +38,10 @@ func(w *Window) settle(ctx context.Context)error{
 func(w *Window) Close(ctx context.Context)error{
  w.mu.Lock();defer w.mu.Unlock();w.closed=true;w.password="";return w.settle(ctx)
 }
+
+ // Flush settles the current reporting window without closing the tunnel.
+ func(w *Window) Flush(ctx context.Context)error{
+  w.mu.Lock();defer w.mu.Unlock()
+  if w.closed{return nil}
+  return w.settle(ctx)
+ }
