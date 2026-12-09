@@ -6,7 +6,7 @@ func(c Client) call(ctx context.Context,path string,input map[string]any,status 
  u,err:=url.Parse(c.BaseURL);if err!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.RawQuery!=""||u.Fragment!=""||len(c.Token)<32||c.NodeID==""{return errors.New("invalid accounting configuration")}
  input["node_id"]=c.NodeID
  raw,err:=json.Marshal(input);if err!=nil{return err}
- req,err:=http.NewRequestWithContext(ctx,"POST",strings.TrimRight(c.BaseURL,"/")+"/api/v1/internal/network/proxy/usage/"+path,bytes.NewReader(raw));if err!=nil{return err}
+ req,err:=http.NewRequestWithContext(ctx,"POST",strings.TrimRight(c.BaseURL,"/")+"/api/v1/internal/network/proxy/"+path,bytes.NewReader(raw));if err!=nil{return err}
  req.Header.Set("Authorization","Bearer "+c.Token);req.Header.Set("Content-Type","application/json")
  h:=http.Client{Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
  resp,err:=h.Do(req);if err!=nil{return errors.New("accounting unavailable")};defer resp.Body.Close()
@@ -16,8 +16,21 @@ func(c Client) call(ctx context.Context,path string,input map[string]any,status 
 }
 func(c Client) Reserve(ctx context.Context,user,password string,n int64)(Reservation,error){
  var r Reservation
- err:=c.call(ctx,"reserve",map[string]any{"username":user,"password":password,"bytes":n},201,&r)
+ err:=c.call(ctx,"usage/reserve",map[string]any{"username":user,"password":password,"bytes":n},201,&r)
  if err==nil&&(r.ID==""||r.SubscriptionID==""||r.Bytes<=0||r.Bytes>n||!r.ExpiresAt.After(time.Now())){err=errors.New("invalid allowance")}
  return r,err
 }
-func(c Client) Settle(ctx context.Context,id string,up,down int64)error{return c.call(ctx,"settle",map[string]any{"reservation_id":id,"upload_bytes":up,"download_bytes":down},204,nil)}
+func(c Client) Settle(ctx context.Context,id string,up,down int64)error{return c.call(ctx,"usage/settle",map[string]any{"reservation_id":id,"upload_bytes":up,"download_bytes":down},204,nil)}
+
+type SessionReport struct {
+ SessionID,ReservationID,ClientIP string
+ ConnectedAt time.Time
+ UploadBytes,DownloadBytes int64
+ Closed bool
+}
+func(c Client) RegisterNode(ctx context.Context,region string)error{
+ return c.call(ctx,"nodes/register",map[string]any{"region":region},204,nil)
+}
+func(c Client) ReportSession(ctx context.Context,r SessionReport)error{
+ return c.call(ctx,"sessions/report",map[string]any{"report":r},204,nil)
+}
