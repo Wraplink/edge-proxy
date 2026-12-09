@@ -32,7 +32,9 @@ func(w *Window) Write(ctx context.Context,upload bool,p []byte,write func([]byte
 }
 func(w *Window) settle(ctx context.Context)error{
  if w.reservation.ID==""{return nil}
+ if w.client.Spool!=nil{if err:=w.client.Spool.Save(Settlement{ID:w.reservation.ID,Upload:w.up,Download:w.down});err!=nil{return err}}
  if err:=w.client.Settle(ctx,w.reservation.ID,w.up,w.down);err!=nil{return err}
+ if w.client.Spool!=nil{if err:=w.client.Spool.Remove(w.reservation.ID);err!=nil{return err}}
  w.reservation=Reservation{};w.up=0;w.down=0;return nil
 }
 func(w *Window) Close(ctx context.Context)error{
