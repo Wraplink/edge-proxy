@@ -2,6 +2,7 @@ package socks5
 
 import (
  "context"
+ "github.com/Wraplink/edge-proxy/internal/accounting"
  "github.com/Wraplink/edge-proxy/internal/auth"
  "encoding/binary"
  "io"
@@ -11,6 +12,7 @@ import (
 )
 
 type Server struct {
+ Accounting *accounting.Client
  Authorize func(context.Context,string,string)(auth.Grant,error)
  Authenticate func(context.Context,string,string) bool
  Dial func(context.Context,string)(net.Conn,error)
@@ -68,7 +70,10 @@ func (s Server) Handle(ctx context.Context,c net.Conn) {
  if err:=reply(c,0);err!=nil{return}
  if err:=c.SetDeadline(time.Time{});err!=nil{return}
  cancel()
- relay(c,upstream)
+ if s.Accounting!=nil{
+  window:=accounting.NewWindow(*s.Accounting,username,password)
+  accounting.Relay(ctx,window,c,upstream,c)
+ }else{relay(c,upstream)}
 }
 
 func relay(a,b net.Conn){
