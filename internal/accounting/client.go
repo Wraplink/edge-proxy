@@ -1,0 +1,23 @@
+package accounting
+import("context";"bytes";"encoding/json";"net/http";"net/url";"strings";"errors";"time";"io")
+type Client struct{BaseURL,NodeID,Token string}
+type Reservation struct{ID string; SubscriptionID string; Bytes int64; Unlimited bool; ExpiresAt time.Time}
+func(c Client) call(ctx context.Context,path string,input map[string]any,status int,out any)error{
+ u,err:=url.Parse(c.BaseURL);if err!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.RawQuery!=""||u.Fragment!=""||len(c.Token)<32||c.NodeID==""{return errors.New("invalid accounting configuration")}
+ input["node_id"]=c.NodeID
+ raw,err:=json.Marshal(input);if err!=nil{return err}
+ req,err:=http.NewRequestWithContext(ctx,"POST",strings.TrimRight(c.BaseURL,"/")+"/api/v1/internal/network/proxy/usage/"+path,bytes.NewReader(raw));if err!=nil{return err}
+ req.Header.Set("Authorization","Bearer "+c.Token);req.Header.Set("Content-Type","application/json")
+ h:=http.Client{Timeout:5*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ resp,err:=h.Do(req);if err!=nil{return errors.New("accounting unavailable")};defer resp.Body.Close()
+ if resp.StatusCode!=status{return errors.New("accounting rejected")}
+ if out!=nil{b,err:=io.ReadAll(io.LimitReader(resp.Body,16385));if err!=nil||len(b)>16384{return errors.New("invalid accounting response")};return json.Unmarshal(b,out)}
+ return nil
+}
+func(c Client) Reserve(ctx context.Context,user,password string,n int64)(Reservation,error){
+ var r Reservation
+ err:=c.call(ctx,"reserve",map[string]any{"username":user,"password":password,"bytes":n},201,&r)
+ if err==nil&&(r.ID==""||r.SubscriptionID==""||r.Bytes<=0||r.Bytes>n||!r.ExpiresAt.After(time.Now())){err=errors.New("invalid allowance")}
+ return r,err
+}
+func(c Client) Settle(ctx context.Context,id string,up,down int64)error{return c.call(ctx,"settle",map[string]any{"reservation_id":id,"upload_bytes":up,"download_bytes":down},204,nil)}
