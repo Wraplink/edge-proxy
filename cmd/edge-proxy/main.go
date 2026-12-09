@@ -52,7 +52,9 @@ func run()error{
   tlsConfig=&tls.Config{Certificates:[]tls.Certificate{cert},MinVersion:tls.VersionTLS12,NextProtos:[]string{"http/1.1"}}
   backend:=auth.Backend{URL:base+"/api/v1/internal/network/proxy/authenticate",NodeID:c.NodeID,Token:token}
   authorize=backend.Validate
-  usage=&accounting.Client{BaseURL:base,NodeID:c.NodeID,Token:token}
+  spoolDir:=os.Getenv("EDGE_PROXY_USAGE_SPOOL_DIR")
+  if spoolDir==""{return errors.New("production usage spool directory required")}
+  usage=&accounting.Client{BaseURL:base,NodeID:c.NodeID,Token:token,Spool:&accounting.Spool{Dir:spoolDir}}
  }else{
  // Static credentials are development-only; never bind them publicly.
  for _,a:=range []string{c.SOCKSListen,c.HTTPListen}{
@@ -62,6 +64,7 @@ func run()error{
  }
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
  ctx,cancel:=context.WithCancel(ctx);defer cancel()
+ if usage!=nil{if err:=usage.Spool.Replay(ctx,*usage);err!=nil{return fmt.Errorf("usage recovery: %w",err)}}
  var current func()*policy.Engine
  if base:=os.Getenv("EDGE_PROXY_BACKEND_URL");base!="" {
   store:=&policy.Store{}
