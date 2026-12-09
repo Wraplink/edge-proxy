@@ -44,12 +44,12 @@ func (s Server) ServeHTTP(w http.ResponseWriter,r *http.Request){
  client,rw,err:=hijacker.Hijack();if err!=nil{return}
  defer client.Close()
  lifetime:=s.Context
- if !grant.ExpiresAt.IsZero(){var end context.CancelFunc;lifetime,end=context.WithDeadline(lifetime,grant.ExpiresAt);defer end()}
+ if !grant.ExpiresAt.IsZero(){var end context.CancelFunc;lifetime,end=auth.Maintain(lifetime,grant,func(renew context.Context)(auth.Grant,error){return s.Authorize(renew,user,pass)});defer end()}
  stop:=context.AfterFunc(lifetime,func(){client.Close();upstream.Close()});defer stop()
  if err:=client.SetDeadline(time.Now().Add(s.HandshakeTimeout));err!=nil{return}
  if _,err:=rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n");err!=nil{return}
  if err:=rw.Flush();err!=nil{return}
- if err:=client.SetDeadline(grant.ExpiresAt);err!=nil{return}
+ if err:=client.SetDeadline(time.Time{});err!=nil{return}
  cancel()
  done:=make(chan struct{},2)
  copyHalf:=func(dst net.Conn,src io.Reader){
