@@ -2,6 +2,8 @@ package main
 
 import (
  "context"
+ "crypto/tls"
+ "strings"
  "encoding/json"
  "errors"
  "fmt"
@@ -36,11 +38,25 @@ func(l limitedListener)Accept()(net.Conn,error){
 }
 func run()error{
  c,err:=config.Load();if err!=nil{return err}
+ production:=os.Getenv("EDGE_PROXY_AUTH_TOKEN")!=""
+ var authenticate func(context.Context,string,string)bool
+ var authorize func(context.Context,string,string)(auth.Grant,error)
+ var tlsConfig *tls.Config
+ if production {
+  base:=strings.TrimRight(os.Getenv("EDGE_PROXY_BACKEND_URL"),"/")
+  token:=os.Getenv("EDGE_PROXY_AUTH_TOKEN")
+  if !strings.HasPrefix(base,"https://")||len(token)<32||os.Getenv("EDGE_PROXY_NETWORK_CONTROL_KEY")==""{return errors.New("production backend credentials required")}
+  cert,err:=tls.LoadX509KeyPair(os.Getenv("EDGE_PROXY_TLS_CERT_FILE"),os.Getenv("EDGE_PROXY_TLS_KEY_FILE"));if err!=nil{return err}
+  tlsConfig=&tls.Config{Certificates:[]tls.Certificate{cert},MinVersion:tls.VersionTLS12,NextProtos:[]string{"http/1.1"}}
+  backend:=auth.Backend{URL:base+"/api/v1/internal/network/proxy/authenticate",NodeID:c.NodeID,Token:token}
+  authorize=backend.Validate
+ }else{
  // Static credentials are development-only; never bind them publicly.
  for _,a:=range []string{c.SOCKSListen,c.HTTPListen}{
   h,_,_:=net.SplitHostPort(a);ip,err:=netip.ParseAddr(h);if err!=nil||!ip.IsLoopback(){return errors.New("development listeners must use loopback")}
  }
- a,err:=auth.NewStatic(os.Getenv("EDGE_PROXY_DEV_USERNAME"),os.Getenv("EDGE_PROXY_DEV_PASSWORD"));if err!=nil{return err}
+ a,err:=auth.NewStatic(os.Getenv("EDGE_PROXY_DEV_USERNAME"),os.Getenv("EDGE_PROXY_DEV_PASSWORD"));if err!=nil{return err};authenticate=a.Authenticate
+ }
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
  ctx,cancel:=context.WithCancel(ctx);defer cancel()
  var current func()*policy.Engine
@@ -62,8 +78,9 @@ func run()error{
  d:=resolver.Dialer{Policy:current,Resolver:dns,Timeout:c.DialTimeout}
  sl,err:=net.Listen("tcp",c.SOCKSListen);if err!=nil{return err};defer sl.Close()
  hl,err:=net.Listen("tcp",c.HTTPListen);if err!=nil{return err};defer hl.Close()
+ if tlsConfig!=nil {sl=tls.NewListener(sl,tlsConfig.Clone());hl=tls.NewListener(hl,tlsConfig.Clone())}
  slots:=make(chan struct{},c.MaxConnections)
- socks:=socks5.Server{Authenticate:a.Authenticate,Dial:d.DialContext,HandshakeTimeout:c.HandshakeTimeout}
+ socks:=socks5.Server{Authenticate:authenticate,Authorize:authorize,Dial:d.DialContext,HandshakeTimeout:c.HandshakeTimeout}
  hs:=&http.Server{Handler:httpconnect.Server{Authenticate:a.Authenticate,Dial:d.DialContext,Context:ctx,HandshakeTimeout:c.HandshakeTimeout},ReadHeaderTimeout:c.HandshakeTimeout,IdleTimeout:30*time.Second,MaxHeaderBytes:16384}
  errs:=make(chan error,2)
  var wg sync.WaitGroup
@@ -72,7 +89,7 @@ func run()error{
   for{conn,err:=l.Accept();if err!=nil{errs<-err;return};wg.Add(1);go func(){defer wg.Done();socks.Handle(ctx,conn)}()}
  }()
  go func(){errs<-hs.Serve(limitedListener{hl,slots})}()
- log.Printf("development proxy started: node=%s region=%s",c.NodeID,c.Region)
+ log.Printf("proxy started: node=%s region=%s production=%t",c.NodeID,c.Region,production)
  var result error
  select{case <-ctx.Done():case err:=<-errs:result=fmt.Errorf("listener stopped: %w",err)}
  cancel();sl.Close();hs.Close()
