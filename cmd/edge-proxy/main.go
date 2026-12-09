@@ -64,7 +64,18 @@ func run()error{
  }
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
  ctx,cancel:=context.WithCancel(ctx);defer cancel()
- if usage!=nil{if err:=usage.Spool.Replay(ctx,*usage);err!=nil{return fmt.Errorf("usage recovery: %w",err)}}
+ if usage!=nil{
+  if err:=usage.Spool.Replay(ctx,*usage);err!=nil{return fmt.Errorf("usage recovery: %w",err)}
+  if err:=usage.RegisterNode(ctx,c.Region);err!=nil{return fmt.Errorf("proxy registration: %w",err)}
+  go func(){
+   ticker:=time.NewTicker(10*time.Second);defer ticker.Stop()
+   for{select{
+   case <-ctx.Done():return
+   case <-ticker.C:
+    if err:=usage.RegisterNode(ctx,c.Region);err!=nil{log.Printf("proxy heartbeat failed: %v",err);cancel();return}
+   }}
+  }()
+ }
  var current func()*policy.Engine
  if base:=os.Getenv("EDGE_PROXY_BACKEND_URL");base!="" {
   store:=&policy.Store{}
@@ -87,7 +98,7 @@ func run()error{
  if tlsConfig!=nil {sl=tls.NewListener(sl,tlsConfig.Clone());hl=tls.NewListener(hl,tlsConfig.Clone())}
  slots:=make(chan struct{},c.MaxConnections)
  socks:=socks5.Server{Authenticate:authenticate,Authorize:authorize,Accounting:usage,Dial:d.DialContext,HandshakeTimeout:c.HandshakeTimeout}
- hs:=&http.Server{Handler:httpconnect.Server{Authenticate:a.Authenticate,Dial:d.DialContext,Context:ctx,HandshakeTimeout:c.HandshakeTimeout},ReadHeaderTimeout:c.HandshakeTimeout,IdleTimeout:30*time.Second,MaxHeaderBytes:16384}
+ hs:=&http.Server{Handler:httpconnect.Server{Authenticate:authenticate,Authorize:authorize,Accounting:usage,Dial:d.DialContext,Context:ctx,HandshakeTimeout:c.HandshakeTimeout},ReadHeaderTimeout:c.HandshakeTimeout,IdleTimeout:30*time.Second,MaxHeaderBytes:16384}
  errs:=make(chan error,2)
  var wg sync.WaitGroup
  go func(){
