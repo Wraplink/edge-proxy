@@ -5,6 +5,18 @@ func(w writer)Write(p []byte)(int,error){return w.window.Write(w.ctx,w.upload,p,
 func Relay(ctx context.Context,window *Window,client,upstream net.Conn,clientReader io.Reader){
  ctx,cancel:=context.WithCancel(ctx);defer cancel()
  stop:=context.AfterFunc(ctx,func(){client.Close();upstream.Close()});defer stop()
+ flushDone:=make(chan struct{})
+ go func(){
+  defer close(flushDone)
+  ticker:=time.NewTicker(10*time.Second);defer ticker.Stop()
+  for{select{
+  case <-ctx.Done():return
+  case <-ticker.C:
+   report,end:=context.WithTimeout(ctx,5*time.Second)
+   err:=window.Flush(report);end()
+   if err!=nil{cancel();return}
+  }}
+ }()
  done:=make(chan struct{},2)
  copyHalf:=func(dst net.Conn,src io.Reader,upload bool){
   _,err:=io.Copy(writer{ctx,window,dst,upload},src)
@@ -15,6 +27,7 @@ func Relay(ctx context.Context,window *Window,client,upstream net.Conn,clientRea
  go copyHalf(client,upstream,false)
  <-done;<-done
  cancel()
+ <-flushDone
  for i:=0;i<3;i++{final,end:=context.WithTimeout(context.Background(),5*time.Second);err:=window.Close(final);end();if err==nil{return}}
  log.Print("proxy usage settlement failed; reservation requires reconciliation")
 }
