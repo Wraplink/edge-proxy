@@ -43,10 +43,11 @@ func (s Server) Handle(ctx context.Context,c net.Conn) {
  if _,err:=io.ReadFull(c,h[:1]);err!=nil || h[0]==0{return}
  pass:=make([]byte,int(h[0]))
  if _,err:=io.ReadFull(c,pass);err!=nil{return}
+ username,password:=string(user),string(pass)
  var grant auth.Grant
  var ok bool
- if s.Authorize!=nil {var err error;grant,err=s.Authorize(handshake,string(user),string(pass));ok=err==nil&&grant.Allowed&&grant.ExpiresAt.After(time.Now())}else{ok=s.Authenticate(handshake,string(user),string(pass))}
- if ok&&!grant.ExpiresAt.IsZero(){var end context.CancelFunc;ctx,end=context.WithDeadline(ctx,grant.ExpiresAt);defer end();stopGrant:=context.AfterFunc(ctx,func(){c.Close()});defer stopGrant()}
+ if s.Authorize!=nil {var err error;grant,err=s.Authorize(handshake,username,password);ok=err==nil&&grant.Allowed&&grant.ExpiresAt.After(time.Now())}else{ok=s.Authenticate(handshake,string(user),string(pass))}
+ if ok&&!grant.ExpiresAt.IsZero(){var end context.CancelFunc;ctx,end=auth.Maintain(ctx,grant,func(renew context.Context)(auth.Grant,error){return s.Authorize(renew,username,password)});defer end();stopGrant:=context.AfterFunc(ctx,func(){c.Close()});defer stopGrant()}
  clear(pass)
  if !ok{c.Write([]byte{1,1});return}
  if _,err:=c.Write([]byte{1,0});err!=nil{return}
@@ -65,7 +66,7 @@ func (s Server) Handle(ctx context.Context,c net.Conn) {
  defer upstream.Close()
  stopUpstream:=context.AfterFunc(ctx,func(){upstream.Close()});defer stopUpstream()
  if err:=reply(c,0);err!=nil{return}
- if err:=c.SetDeadline(grant.ExpiresAt);err!=nil{return}
+ if err:=c.SetDeadline(time.Time{});err!=nil{return}
  cancel()
  relay(c,upstream)
 }
