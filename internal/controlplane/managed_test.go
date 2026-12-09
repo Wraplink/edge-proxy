@@ -25,3 +25,12 @@ func TestInvalidSnapshots(t *testing.T){
   if _,err:=DecodeManagedDomains([]byte(body));err==nil{t.Fatalf("accepted %s",body)}
  }
 }
+
+func TestProxyScopes(t *testing.T){
+ rules,err:=DecodeLegacyBlocks([]byte(`{"revision":4,"domains":[{"domain":"global.example","mode":"block"},{"domain":"gaming.example","mode":"block","connection_modes":["gaming"]},{"domain":"developer.example","mode":"block","connection_modes":["developer"]},{"domain":"proxy.example","mode":"block","connection_modes":["proxy"]},{"domain":"mixed.example","mode":"block","connection_modes":["gaming","proxy"]}]}`))
+ if err!=nil{t.Fatal(err)}
+ e,err:=policy.New(rules);if err!=nil{t.Fatal(err)}
+ for host,want:=range map[string]policy.Action{"global.example":policy.Rejected,"gaming.example":policy.Normal,"developer.example":policy.Normal,"proxy.example":policy.Rejected,"mixed.example":policy.Rejected}{
+  r,err:=e.Evaluate(host);if err!=nil||r.Action!=want{t.Fatalf("%s: %+v %v",host,r,err)}
+ }
+}
