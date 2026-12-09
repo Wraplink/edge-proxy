@@ -5,6 +5,11 @@ func(w writer)Write(p []byte)(int,error){return w.window.Write(w.ctx,w.upload,p,
 func Relay(ctx context.Context,window *Window,client,upstream net.Conn,clientReader io.Reader){
  ctx,cancel:=context.WithCancel(ctx);defer cancel()
  stop:=context.AfterFunc(ctx,func(){client.Close();upstream.Close()});defer stop()
+ if err:=window.Start(ctx,client.RemoteAddr());err!=nil{
+  final,end:=context.WithTimeout(context.Background(),5*time.Second);defer end()
+  _=window.Close(final);return
+ }
+ defer func(){final,end:=context.WithTimeout(context.Background(),5*time.Second);defer end();if err:=window.Report(final,true);err!=nil{log.Print("proxy session close report failed")}}()
  flushDone:=make(chan struct{})
  go func(){
   defer close(flushDone)
@@ -13,7 +18,7 @@ func Relay(ctx context.Context,window *Window,client,upstream net.Conn,clientRea
   case <-ctx.Done():return
   case <-ticker.C:
    report,end:=context.WithTimeout(ctx,5*time.Second)
-   err:=window.Flush(report);end()
+   err:=window.Flush(report);if err==nil{err=window.Report(report,false)};end()
    if err!=nil{cancel();return}
   }}
  }()
