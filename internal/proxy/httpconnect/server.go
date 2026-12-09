@@ -2,6 +2,7 @@ package httpconnect
 
 import (
  "context"
+ "github.com/Wraplink/edge-proxy/internal/accounting"
  "github.com/Wraplink/edge-proxy/internal/auth"
  "encoding/base64"
  "io"
@@ -12,6 +13,7 @@ import (
 )
 
 type Server struct {
+ Accounting *accounting.Client
  Authorize func(context.Context,string,string)(auth.Grant,error)
  Authenticate func(context.Context,string,string) bool
  Dial func(context.Context,string)(net.Conn,error)
@@ -51,6 +53,7 @@ func (s Server) ServeHTTP(w http.ResponseWriter,r *http.Request){
  if err:=rw.Flush();err!=nil{return}
  if err:=client.SetDeadline(time.Time{});err!=nil{return}
  cancel()
+ if s.Accounting!=nil{accounting.Relay(lifetime,accounting.NewWindow(*s.Accounting,user,pass),client,upstream,rw.Reader);return}
  done:=make(chan struct{},2)
  copyHalf:=func(dst net.Conn,src io.Reader){
   _,err:=io.Copy(dst,src)
