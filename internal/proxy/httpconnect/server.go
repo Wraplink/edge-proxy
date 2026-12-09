@@ -1,0 +1,55 @@
+package httpconnect
+
+import (
+ "context"
+ "encoding/base64"
+ "io"
+ "net"
+ "net/http"
+ "strings"
+ "time"
+)
+
+type Server struct {
+ Authenticate func(context.Context,string,string) bool
+ Dial func(context.Context,string)(net.Conn,error)
+ Context context.Context
+ HandshakeTimeout time.Duration
+}
+
+func (s Server) ServeHTTP(w http.ResponseWriter,r *http.Request){
+ if s.Authenticate==nil || s.Dial==nil || s.Context==nil || s.HandshakeTimeout<=0 {http.Error(w,"Unavailable",503);return}
+ ctx,cancel:=context.WithTimeout(r.Context(),s.HandshakeTimeout);defer cancel()
+ scheme,encoded,ok:=strings.Cut(r.Header.Get("Proxy-Authorization")," ")
+ raw,err:=base64.StdEncoding.DecodeString(encoded)
+ user,pass,valid:=strings.Cut(string(raw),":")
+ if !ok || !strings.EqualFold(scheme,"Basic") || err!=nil || !valid || !s.Authenticate(ctx,user,pass){
+  w.Header().Set("Proxy-Authenticate", "Basic realm=\"WrapLink\"")
+  http.Error(w,"Proxy authentication required",407);return
+ }
+ if r.Method!=http.MethodConnect {http.Error(w,"CONNECT required",405);return}
+ if r.ContentLength!=0 || len(r.TransferEncoding)!=0 {http.Error(w,"Unexpected request body",400);return}
+ target:=r.RequestURI
+ if _,_,err:=net.SplitHostPort(target);err!=nil || r.Host!=target {http.Error(w,"Invalid destination",400);return}
+ hijacker,ok:=w.(http.Hijacker);if !ok{http.Error(w,"Tunnel unavailable",501);return}
+ upstream,err:=s.Dial(ctx,target);if err!=nil{http.Error(w,"Destination unavailable",502);return}
+ defer upstream.Close()
+ client,rw,err:=hijacker.Hijack();if err!=nil{return}
+ defer client.Close()
+ stop:=context.AfterFunc(s.Context,func(){client.Close();upstream.Close()});defer stop()
+ if err:=client.SetDeadline(time.Now().Add(s.HandshakeTimeout));err!=nil{return}
+ if _,err:=rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n");err!=nil{return}
+ if err:=rw.Flush();err!=nil{return}
+ if err:=client.SetDeadline(time.Time{});err!=nil{return}
+ cancel()
+ done:=make(chan struct{},2)
+ copyHalf:=func(dst net.Conn,src io.Reader){
+  _,err:=io.Copy(dst,src)
+  if half,ok:=dst.(interface{CloseWrite()error});err==nil && ok {if half.CloseWrite()!=nil{client.Close();upstream.Close()}}else{client.Close();upstream.Close()}
+  done<-struct{}{}
+ }
+ go copyHalf(upstream,rw.Reader)
+ go copyHalf(client,upstream)
+ <-done
+ <-done
+}
