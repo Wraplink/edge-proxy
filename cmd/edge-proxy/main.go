@@ -2,6 +2,7 @@ package main
 
 import (
  "context"
+ "github.com/Wraplink/edge-proxy/internal/accounting"
  "crypto/tls"
  "strings"
  "encoding/json"
@@ -41,6 +42,7 @@ func run()error{
  production:=os.Getenv("EDGE_PROXY_AUTH_TOKEN")!=""
  var authenticate func(context.Context,string,string)bool
  var authorize func(context.Context,string,string)(auth.Grant,error)
+ var usage *accounting.Client
  var tlsConfig *tls.Config
  if production {
   base:=strings.TrimRight(os.Getenv("EDGE_PROXY_BACKEND_URL"),"/")
@@ -50,6 +52,7 @@ func run()error{
   tlsConfig=&tls.Config{Certificates:[]tls.Certificate{cert},MinVersion:tls.VersionTLS12,NextProtos:[]string{"http/1.1"}}
   backend:=auth.Backend{URL:base+"/api/v1/internal/network/proxy/authenticate",NodeID:c.NodeID,Token:token}
   authorize=backend.Validate
+  usage=&accounting.Client{BaseURL:base,NodeID:c.NodeID,Token:token}
  }else{
  // Static credentials are development-only; never bind them publicly.
  for _,a:=range []string{c.SOCKSListen,c.HTTPListen}{
@@ -80,7 +83,7 @@ func run()error{
  hl,err:=net.Listen("tcp",c.HTTPListen);if err!=nil{return err};defer hl.Close()
  if tlsConfig!=nil {sl=tls.NewListener(sl,tlsConfig.Clone());hl=tls.NewListener(hl,tlsConfig.Clone())}
  slots:=make(chan struct{},c.MaxConnections)
- socks:=socks5.Server{Authenticate:authenticate,Authorize:authorize,Dial:d.DialContext,HandshakeTimeout:c.HandshakeTimeout}
+ socks:=socks5.Server{Authenticate:authenticate,Authorize:authorize,Accounting:usage,Dial:d.DialContext,HandshakeTimeout:c.HandshakeTimeout}
  hs:=&http.Server{Handler:httpconnect.Server{Authenticate:a.Authenticate,Dial:d.DialContext,Context:ctx,HandshakeTimeout:c.HandshakeTimeout},ReadHeaderTimeout:c.HandshakeTimeout,IdleTimeout:30*time.Second,MaxHeaderBytes:16384}
  errs:=make(chan error,2)
  var wg sync.WaitGroup
