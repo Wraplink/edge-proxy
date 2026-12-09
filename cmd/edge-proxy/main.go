@@ -17,6 +17,7 @@ import (
 
  "github.com/Wraplink/edge-proxy/internal/auth"
  "github.com/Wraplink/edge-proxy/internal/config"
+ "github.com/Wraplink/edge-proxy/internal/controlplane"
  "github.com/Wraplink/edge-proxy/internal/policy"
  "github.com/Wraplink/edge-proxy/internal/resolver"
  "github.com/Wraplink/edge-proxy/internal/proxy/socks5"
@@ -40,15 +41,25 @@ func run()error{
   h,_,_:=net.SplitHostPort(a);ip,err:=netip.ParseAddr(h);if err!=nil||!ip.IsLoopback(){return errors.New("development listeners must use loopback")}
  }
  a,err:=auth.NewStatic(os.Getenv("EDGE_PROXY_DEV_USERNAME"),os.Getenv("EDGE_PROXY_DEV_PASSWORD"));if err!=nil{return err}
- raw,err:=os.ReadFile(os.Getenv("EDGE_PROXY_POLICY_FILE"));if err!=nil{return err}
- var rules []policy.Rule
- if err:=json.Unmarshal(raw,&rules);err!=nil{return err}
- if rules==nil{return errors.New("policy file must contain an array")}
- p,err:=policy.New(rules);if err!=nil{return err}
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
  ctx,cancel:=context.WithCancel(ctx);defer cancel()
+ var current func()*policy.Engine
+ if base:=os.Getenv("EDGE_PROXY_BACKEND_URL");base!="" {
+  store:=&policy.Store{}
+  backend:=controlplane.Backend{BaseURL:base,Key:os.Getenv("EDGE_PROXY_NETWORK_CONTROL_KEY"),Store:store,TTL:5*time.Minute}
+  if err:=backend.Sync(ctx);err!=nil{return fmt.Errorf("initial policy sync: %w",err)}
+  current=store.Current
+  go func(){_ = backend.Run(ctx,10*time.Second,func(err error){log.Printf("policy refresh failed: %v",err)})}()
+ }else{
+  raw,err:=os.ReadFile(os.Getenv("EDGE_PROXY_POLICY_FILE"));if err!=nil{return err}
+  var rules []policy.Rule
+  if err:=json.Unmarshal(raw,&rules);err!=nil{return err}
+  if rules==nil{return errors.New("policy file must contain an array")}
+  p,err:=policy.New(rules);if err!=nil{return err}
+  current=func()*policy.Engine{return p}
+ }
  dns:=&net.Resolver{PreferGo:true,Dial:func(ctx context.Context,network,address string)(net.Conn,error){return (&net.Dialer{}).DialContext(ctx,network,c.DNSAddress)}}
- d:=resolver.Dialer{Policy:func()*policy.Engine{return p},Resolver:dns,Timeout:c.DialTimeout}
+ d:=resolver.Dialer{Policy:current,Resolver:dns,Timeout:c.DialTimeout}
  sl,err:=net.Listen("tcp",c.SOCKSListen);if err!=nil{return err};defer sl.Close()
  hl,err:=net.Listen("tcp",c.HTTPListen);if err!=nil{return err};defer hl.Close()
  slots:=make(chan struct{},c.MaxConnections)
