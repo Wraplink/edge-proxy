@@ -20,7 +20,7 @@ type Rule struct {
  Action Action
  IP string
 }
-type Engine struct { rules map[string]Rule }
+type Engine struct { rules map[string]Rule; patterns []Rule }
 
 // Normalize accepts ASCII DNS names (including IDNA A-labels).
 func Normalize(name string) (string, error) {
@@ -40,7 +40,17 @@ func Normalize(name string) (string, error) {
 func New(rules []Rule) (*Engine,error) {
  e := &Engine{rules:make(map[string]Rule,len(rules))}
  for _, r := range rules {
-  d,err := Normalize(r.Domain); if err != nil { return nil,err }
+  d,err := Normalize(r.Domain)
+  if strings.Contains(r.Domain,"*") {
+   if r.Action!=Rejected {return nil,fmt.Errorf("unsupported wildcard action")}
+   d=strings.ToLower(r.Domain)
+   labels:=strings.Split(d,".")
+   literal:=false
+   for _,label:=range labels {if label=="*"{continue};literal=true;if _,e:=Normalize(label);e!=nil{return nil,e}}
+   if !literal || len(d)>253{return nil,fmt.Errorf("invalid wildcard")}
+   err=nil
+  }
+  if err != nil { return nil,err }
   switch r.Action {
   case Normal,Hijack,Route,Rejected:
   case SpecificIP:
@@ -50,6 +60,7 @@ func New(rules []Rule) (*Engine,error) {
   if _,ok := e.rules[d]; ok { return nil,fmt.Errorf("duplicate domain %s",d) }
   r.Domain=d
   e.rules[d]=r
+  if strings.Contains(d,"*"){e.patterns=append(e.patterns,r)}
  }
  return e,nil
 }
@@ -59,6 +70,14 @@ func New(rules []Rule) (*Engine,error) {
 func (e *Engine) Evaluate(host string) (Rule,error) {
  d,err := Normalize(host); if err != nil { return Rule{Action:Rejected},err }
  if e==nil || e.rules==nil { return Rule{Action:Rejected},fmt.Errorf("policy unavailable") }
+ for _,r:=range e.patterns {
+  p,h:=strings.Split(r.Domain,"."),strings.Split(d,".")
+  if len(h)<len(p){continue}
+  h=h[len(h)-len(p):]
+  match:=true
+  for i,label:=range p{if label!="*" && label!=h[i]{match=false;break}}
+  if match{return r,nil}
+ }
  result:=Rule{Domain:d,Action:Normal}
  matched:=false
  for suffix:=d;; {
