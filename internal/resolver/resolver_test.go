@@ -1,0 +1,28 @@
+package resolver
+
+import (
+ "context"
+ "net/netip"
+ "testing"
+ "time"
+ "github.com/Wraplink/edge-proxy/internal/policy"
+)
+type lookupFunc func(context.Context,string,string)([]netip.Addr,error)
+func (f lookupFunc) LookupNetIP(c context.Context,n,h string)([]netip.Addr,error){return f(c,n,h)}
+func TestPublic(t *testing.T){
+ for _,s:=range []string{"127.0.0.1","10.0.0.1","169.254.169.254","100.64.0.1","::1","fc00::1","::ffff:192.168.1.1","64:ff9b::a00:1","192.0.2.1","224.0.0.1"} {
+  if Public(netip.MustParseAddr(s)){t.Errorf("allowed %s",s)}
+ }
+ for _,s:=range []string{"8.8.8.8","2606:4700:4700::1111"} {if !Public(netip.MustParseAddr(s)){t.Errorf("denied %s",s)}}
+}
+func TestDeniedBeforeLookup(t *testing.T){
+ e,err:=policy.New([]policy.Rule{{Domain:"blocked.example",Action:policy.Rejected}})
+ if err!=nil {t.Fatal(err)}
+ d:=Dialer{Policy:func()*policy.Engine{return e},Timeout:time.Second,Resolver:lookupFunc(func(context.Context,string,string)([]netip.Addr,error){t.Fatal("unexpected lookup");return nil,nil})}
+ for _,a:=range []string{"blocked.example:443","127.0.0.1:80","allowed.example:0"} {if c,err:=d.DialContext(context.Background(),a);err==nil{c.Close();t.Fatal("unexpected connection")}}
+}
+func TestMixedDNSDenied(t *testing.T){
+ e,_:=policy.New(nil)
+ d:=Dialer{Policy:func()*policy.Engine{return e},Timeout:time.Second,Resolver:lookupFunc(func(context.Context,string,string)([]netip.Addr,error){return []netip.Addr{netip.MustParseAddr("8.8.8.8"),netip.MustParseAddr("10.0.0.1")},nil})}
+ if c,err:=d.DialContext(context.Background(),"example.com:443");err==nil{c.Close();t.Fatal("unexpected connection")}
+}
