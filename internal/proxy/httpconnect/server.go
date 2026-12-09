@@ -2,6 +2,7 @@ package httpconnect
 
 import (
  "context"
+ "github.com/Wraplink/edge-proxy/internal/auth"
  "encoding/base64"
  "io"
  "net"
@@ -11,6 +12,7 @@ import (
 )
 
 type Server struct {
+ Authorize func(context.Context,string,string)(auth.Grant,error)
  Authenticate func(context.Context,string,string) bool
  Dial func(context.Context,string)(net.Conn,error)
  Context context.Context
@@ -18,12 +20,17 @@ type Server struct {
 }
 
 func (s Server) ServeHTTP(w http.ResponseWriter,r *http.Request){
- if s.Authenticate==nil || s.Dial==nil || s.Context==nil || s.HandshakeTimeout<=0 {http.Error(w,"Unavailable",503);return}
+ if (s.Authenticate==nil && s.Authorize==nil) || s.Dial==nil || s.Context==nil || s.HandshakeTimeout<=0 {http.Error(w,"Unavailable",503);return}
  ctx,cancel:=context.WithTimeout(r.Context(),s.HandshakeTimeout);defer cancel()
  scheme,encoded,ok:=strings.Cut(r.Header.Get("Proxy-Authorization")," ")
  raw,err:=base64.StdEncoding.DecodeString(encoded)
  user,pass,valid:=strings.Cut(string(raw),":")
- if !ok || !strings.EqualFold(scheme,"Basic") || err!=nil || !valid || !s.Authenticate(ctx,user,pass){
+ var grant auth.Grant
+ authenticated:=false
+ if ok&&strings.EqualFold(scheme,"Basic")&&err==nil&&valid{
+  if s.Authorize!=nil {grant,err=s.Authorize(ctx,user,pass);authenticated=err==nil&&grant.Allowed&&grant.ExpiresAt.After(time.Now())}else{authenticated=s.Authenticate(ctx,user,pass)}
+ }
+ if !authenticated{
   w.Header().Set("Proxy-Authenticate", "Basic realm=\"WrapLink\"")
   http.Error(w,"Proxy authentication required",407);return
  }
@@ -36,11 +43,13 @@ func (s Server) ServeHTTP(w http.ResponseWriter,r *http.Request){
  defer upstream.Close()
  client,rw,err:=hijacker.Hijack();if err!=nil{return}
  defer client.Close()
- stop:=context.AfterFunc(s.Context,func(){client.Close();upstream.Close()});defer stop()
+ lifetime:=s.Context
+ if !grant.ExpiresAt.IsZero(){var end context.CancelFunc;lifetime,end=context.WithDeadline(lifetime,grant.ExpiresAt);defer end()}
+ stop:=context.AfterFunc(lifetime,func(){client.Close();upstream.Close()});defer stop()
  if err:=client.SetDeadline(time.Now().Add(s.HandshakeTimeout));err!=nil{return}
  if _,err:=rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n");err!=nil{return}
  if err:=rw.Flush();err!=nil{return}
- if err:=client.SetDeadline(time.Time{});err!=nil{return}
+ if err:=client.SetDeadline(grant.ExpiresAt);err!=nil{return}
  cancel()
  done:=make(chan struct{},2)
  copyHalf:=func(dst net.Conn,src io.Reader){
