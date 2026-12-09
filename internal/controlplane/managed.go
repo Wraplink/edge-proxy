@@ -16,6 +16,7 @@ func DecodeManagedDomains(body []byte)([]policy.Rule,error){
    Domain string `json:"domain"`
    Enabled bool `json:"enabled"`
    Mode string `json:"mode"`
+   ConnectionModes []string `json:"connection_modes"`
    OverrideIP *string `json:"overrideIp"`
   } `json:"domains"`
  }
@@ -24,6 +25,9 @@ func DecodeManagedDomains(body []byte)([]policy.Rule,error){
  rules:=make([]policy.Rule,0,len(response.Domains))
  for _,d:=range response.Domains{
   if !d.Enabled{continue}
+  applies:=len(d.ConnectionModes)==0
+  for _,mode:=range d.ConnectionModes{if mode=="proxy"{applies=true}}
+  if !applies{continue}
   r:=policy.Rule{Domain:d.Domain}
   switch d.Mode{
   case "BLOCK":r.Action=policy.Rejected
