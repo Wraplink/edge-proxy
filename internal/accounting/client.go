@@ -1,6 +1,6 @@
 package accounting
 import("context";"bytes";"encoding/json";"net/http";"net/url";"strings";"errors";"time";"io")
-type Client struct{BaseURL,NodeID,Token string}
+type Client struct{BaseURL,NodeID,Token string; Spool *Spool}
 type Reservation struct{ID string; SubscriptionID string; Bytes int64; Unlimited bool; ExpiresAt time.Time}
 func(c Client) call(ctx context.Context,path string,input map[string]any,status int,out any)error{
  u,err:=url.Parse(c.BaseURL);if err!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.RawQuery!=""||u.Fragment!=""||len(c.Token)<32||c.NodeID==""{return errors.New("invalid accounting configuration")}
