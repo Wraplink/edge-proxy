@@ -2,6 +2,7 @@ package socks5
 
 import (
  "context"
+ "github.com/Wraplink/edge-proxy/internal/auth"
  "encoding/binary"
  "io"
  "net"
@@ -10,6 +11,7 @@ import (
 )
 
 type Server struct {
+ Authorize func(context.Context,string,string)(auth.Grant,error)
  Authenticate func(context.Context,string,string) bool
  Dial func(context.Context,string)(net.Conn,error)
  HandshakeTimeout time.Duration
@@ -22,7 +24,7 @@ func reply(c net.Conn, code byte) error {
 
 func (s Server) Handle(ctx context.Context,c net.Conn) {
  defer c.Close()
- if s.Authenticate==nil || s.Dial==nil || s.HandshakeTimeout<=0 {return}
+ if (s.Authenticate==nil && s.Authorize==nil) || s.Dial==nil || s.HandshakeTimeout<=0 {return}
  stop:=context.AfterFunc(ctx,func(){c.Close()});defer stop()
  deadline:=time.Now().Add(s.HandshakeTimeout)
  if err:=c.SetDeadline(deadline);err!=nil{return}
@@ -41,7 +43,10 @@ func (s Server) Handle(ctx context.Context,c net.Conn) {
  if _,err:=io.ReadFull(c,h[:1]);err!=nil || h[0]==0{return}
  pass:=make([]byte,int(h[0]))
  if _,err:=io.ReadFull(c,pass);err!=nil{return}
- ok:=s.Authenticate(handshake,string(user),string(pass))
+ var grant auth.Grant
+ var ok bool
+ if s.Authorize!=nil {var err error;grant,err=s.Authorize(handshake,string(user),string(pass));ok=err==nil&&grant.Allowed&&grant.ExpiresAt.After(time.Now())}else{ok=s.Authenticate(handshake,string(user),string(pass))}
+ if ok&&!grant.ExpiresAt.IsZero(){var end context.CancelFunc;ctx,end=context.WithDeadline(ctx,grant.ExpiresAt);defer end();stopGrant:=context.AfterFunc(ctx,func(){c.Close()});defer stopGrant()}
  clear(pass)
  if !ok{c.Write([]byte{1,1});return}
  if _,err:=c.Write([]byte{1,0});err!=nil{return}
@@ -60,7 +65,7 @@ func (s Server) Handle(ctx context.Context,c net.Conn) {
  defer upstream.Close()
  stopUpstream:=context.AfterFunc(ctx,func(){upstream.Close()});defer stopUpstream()
  if err:=reply(c,0);err!=nil{return}
- if err:=c.SetDeadline(time.Time{});err!=nil{return}
+ if err:=c.SetDeadline(grant.ExpiresAt);err!=nil{return}
  cancel()
  relay(c,upstream)
 }
