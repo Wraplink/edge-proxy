@@ -9,6 +9,11 @@ func Relay(ctx context.Context,window *Window,client,upstream net.Conn,clientRea
   final,end:=context.WithTimeout(context.Background(),5*time.Second);defer end()
   _=window.Close(final);return
  }
+ if window.client.Registry!=nil{
+  finish,err:=window.client.Registry.Add(window.session.SessionID,cancel)
+  if err!=nil{final,end:=context.WithTimeout(context.Background(),5*time.Second);_ = window.Close(final);end();return}
+  defer finish()
+ }
  defer func(){final,end:=context.WithTimeout(context.Background(),5*time.Second);defer end();if err:=window.Report(final,true);err!=nil{log.Print("proxy session close report failed")}}()
  flushDone:=make(chan struct{})
  go func(){
