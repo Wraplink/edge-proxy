@@ -180,10 +180,7 @@ func run() error {
 		}
 		current = func() *policy.Engine { return p }
 	}
-	dns := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, c.DNSAddress)
-	}}
-	d := resolver.Dialer{Policy: current, Resolver: dns, Timeout: c.DialTimeout}
+	d := resolver.Dialer{Policy: current, Resolver: resolver.DNS{Address: c.DNSAddress}, Timeout: c.DialTimeout}
 	sl, err := net.Listen("tcp", c.SOCKSListen)
 	if err != nil {
 		return err
