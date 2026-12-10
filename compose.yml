@@ -1,0 +1,38 @@
+services:
+  edge-proxy:
+    image: ${EDGE_PROXY_IMAGE:-wraplink-edge-proxy:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    env_file: ["${EDGE_PROXY_ENV_FILE:-.env}"]
+    environment:
+      EDGE_PROXY_SOCKS_LISTEN: 0.0.0.0:1080
+      EDGE_PROXY_HTTP_LISTEN: 0.0.0.0:8443
+      EDGE_PROXY_HEALTH_LISTEN: 127.0.0.1:8090
+      EDGE_PROXY_USAGE_SPOOL_DIR: /var/lib/wraplink
+      EDGE_PROXY_TLS_CERT_FILE: /run/proxy-tls/fullchain.pem
+      EDGE_PROXY_TLS_KEY_FILE: /run/proxy-tls/privkey.pem
+    ports:
+      - "${EDGE_PROXY_BIND_IP:-127.0.0.1}:${EDGE_PROXY_SOCKS_PORT:-1080}:1080"
+      - "${EDGE_PROXY_BIND_IP:-127.0.0.1}:${EDGE_PROXY_HTTPS_PORT:-8443}:8443"
+    volumes:
+      - proxy-accounting:/var/lib/wraplink
+      - "${EDGE_PROXY_TLS_DIR:?Set EDGE_PROXY_TLS_DIR}:/run/proxy-tls:ro"
+    healthcheck:
+      test: ["CMD", "/edge-proxy", "healthcheck", "ready"]
+      interval: 10s
+      timeout: 3s
+      start_period: 30s
+      retries: 3
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${EDGE_PROXY_MEMORY_LIMIT:-512m}
+    cpus: ${EDGE_PROXY_CPUS:-1.0}
+    pids_limit: 128
+    stop_grace_period: 35s
+
+volumes:
+  proxy-accounting:
