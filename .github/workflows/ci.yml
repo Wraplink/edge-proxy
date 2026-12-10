@@ -16,3 +16,9 @@ jobs:
       - run: go vet ./...
       - run: go test -race -cover ./...
       - run: docker build --tag wraplink-edge-proxy:ci .
+      - name: Validate standalone deployment
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          bash -n scripts/deploy.sh scripts/setup-tls.sh
+          docker compose build
