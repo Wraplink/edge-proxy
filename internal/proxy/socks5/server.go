@@ -7,12 +7,16 @@ import (
 	"github.com/Wraplink/edge-proxy/internal/auth"
 	"io"
 	"net"
+	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 )
 
 type Server struct {
 	Accounting       *accounting.Client
+	AuthorizeIP      func(context.Context, net.Addr) (auth.Grant, error)
+	AllowRequest     func(netip.Addr) bool
 	Authorize        func(context.Context, string, string) (auth.Grant, error)
 	Renew            func(context.Context, string, string) (auth.Grant, error)
 	Authenticate     func(context.Context, string, string) bool
@@ -30,6 +34,12 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 	if (s.Authenticate == nil && s.Authorize == nil) || (s.Authorize != nil && s.Renew == nil) || s.Dial == nil || s.HandshakeTimeout <= 0 {
 		return
 	}
+	if s.AllowRequest != nil {
+		ip, err := auth.PeerIP(c.RemoteAddr().String())
+		if err != nil || !s.AllowRequest(ip) {
+			return
+		}
+	}
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	deadline := time.Now().Add(s.HandshakeTimeout)
@@ -46,42 +56,37 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 	if _, err := io.ReadFull(c, methods); err != nil {
 		return
 	}
-	found := false
-	for _, m := range methods {
-		if m == 2 {
-			found = true
-		}
-	}
-	if !found {
-		c.Write([]byte{5, 255})
-		return
-	}
-	if _, err := c.Write([]byte{5, 2}); err != nil {
-		return
-	}
-	if _, err := io.ReadFull(c, h[:2]); err != nil || h[0] != 1 || h[1] == 0 {
-		return
-	}
-	user := make([]byte, int(h[1]))
-	if _, err := io.ReadFull(c, user); err != nil {
-		return
-	}
-	if _, err := io.ReadFull(c, h[:1]); err != nil || h[0] == 0 {
-		return
-	}
-	pass := make([]byte, int(h[0]))
-	if _, err := io.ReadFull(c, pass); err != nil {
-		return
-	}
-	username, password := string(user), string(pass)
+	hasPassword := slices.Contains(methods, byte(2))
+	useIP := !hasPassword && s.AuthorizeIP != nil && slices.Contains(methods, byte(0))
 	var grant auth.Grant
 	var ok bool
-	if s.Authorize != nil {
+	switch {
+	case hasPassword:
+		if _, err := c.Write([]byte{5, 2}); err != nil {
+			return
+		}
+		grant, ok = s.password(handshake, c)
+		if !ok {
+			c.Write([]byte{1, 1})
+			return
+		}
+		if _, err := c.Write([]byte{1, 0}); err != nil {
+			return
+		}
+	case useIP:
 		var err error
-		grant, err = s.Authorize(handshake, username, password)
+		grant, err = s.AuthorizeIP(handshake, c.RemoteAddr())
 		ok = err == nil && grant.Allowed && grant.ExpiresAt.After(time.Now())
-	} else {
-		ok = s.Authenticate(handshake, string(user), string(pass))
+		if !ok {
+			c.Write([]byte{5, 255})
+			return
+		}
+		if _, err := c.Write([]byte{5, 0}); err != nil {
+			return
+		}
+	default:
+		c.Write([]byte{5, 255})
+		return
 	}
 	ticket := auth.NewTicket(grant)
 	if ok && !grant.ExpiresAt.IsZero() {
@@ -90,15 +95,6 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 		defer end()
 		stopGrant := context.AfterFunc(ctx, func() { c.Close() })
 		defer stopGrant()
-	}
-	clear(pass)
-	username, password = "", ""
-	if !ok {
-		c.Write([]byte{1, 1})
-		return
-	}
-	if _, err := c.Write([]byte{1, 0}); err != nil {
-		return
 	}
 	if _, err := io.ReadFull(c, h[:]); err != nil || h[0] != 5 || h[2] != 0 {
 		return
@@ -135,19 +131,43 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 	defer upstream.Close()
 	stopUpstream := context.AfterFunc(ctx, func() { upstream.Close() })
 	defer stopUpstream()
-	if err := reply(c, 0); err != nil {
-		return
-	}
-	if err := c.SetDeadline(time.Time{}); err != nil {
-		return
+	ready := func() error {
+		if err := reply(c, 0); err != nil {
+			return err
+		}
+		return c.SetDeadline(time.Time{})
 	}
 	cancel()
 	if s.Accounting != nil {
 		window := accounting.NewWindow(*s.Accounting, ticket)
-		accounting.Relay(ctx, window, c, upstream, c)
-	} else {
+		_ = accounting.Relay(ctx, window, c, upstream, c, ready)
+	} else if ready() == nil {
 		relay(c, upstream)
 	}
+}
+
+func (s Server) password(ctx context.Context, c net.Conn) (auth.Grant, bool) {
+	var h [2]byte
+	if _, err := io.ReadFull(c, h[:]); err != nil || h[0] != 1 || h[1] == 0 {
+		return auth.Grant{}, false
+	}
+	user := make([]byte, int(h[1]))
+	if _, err := io.ReadFull(c, user); err != nil {
+		return auth.Grant{}, false
+	}
+	if _, err := io.ReadFull(c, h[:1]); err != nil || h[0] == 0 {
+		return auth.Grant{}, false
+	}
+	pass := make([]byte, int(h[0]))
+	defer clear(pass)
+	if _, err := io.ReadFull(c, pass); err != nil {
+		return auth.Grant{}, false
+	}
+	if s.Authorize != nil {
+		grant, err := s.Authorize(ctx, string(user), string(pass))
+		return grant, err == nil && grant.Allowed && grant.ExpiresAt.After(time.Now())
+	}
+	return auth.Grant{}, s.Authenticate(ctx, string(user), string(pass))
 }
 
 func relay(a, b net.Conn) {

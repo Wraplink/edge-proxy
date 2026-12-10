@@ -1,0 +1,10 @@
+# Opt-in overlay for the credential-free HTTP listener.
+services:
+  edge-proxy:
+    environment:
+      EDGE_PROXY_HTTP_ENABLED: "true"
+      EDGE_PROXY_IP_AUTH_ENABLED: "true"
+      EDGE_PROXY_HTTP_PORT: "${EDGE_PROXY_HTTP_PORT:-8080}"
+      EDGE_PROXY_PLAIN_HTTP_LISTEN: "${EDGE_PROXY_HTTP_LISTEN_HOST:-0.0.0.0}:${EDGE_PROXY_HTTP_PORT:-8080}"
+    ports:
+      - "${EDGE_PROXY_HTTP_BIND_IP:-127.0.0.1}:${EDGE_PROXY_HTTP_PORT:-8080}:${EDGE_PROXY_HTTP_PORT:-8080}"

@@ -11,7 +11,7 @@ docker compose -f compose.yml -f compose.prod.yml exec postgres psql -U wraplink
 openssl rand -hex 32
 ```
 
-Require compatible Backend and migrations through 125, dirty=false. Follow the [release gate](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md) before production admission. Add to the central private .env, preserving existing node tokens:
+Require compatible Backend and migrations through 126, dirty=false. Follow the [release gate](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md) before production admission. Add to the central private .env, preserving existing node tokens:
 
 ```dotenv
 WRAPLINK_PROXY_ENABLED=true
@@ -168,3 +168,51 @@ The hook recreates only Edge Proxy, causing a brief interruption. It ignores oth
 Record image revision, node ID, project name and accounting volume before upgrades. Keep Backend compatible. Never use docker compose down -v or delete accounting journals. Preserve uncertain settlements for reconciliation. Use an approved revision and bash scripts/deploy.sh to update. For a registry image set EDGE_PROXY_IMAGE to an approved digest and use bash scripts/deploy.sh --image.
 
 If registration fails, check Backend flags, node token, control key, HTTPS allowlist, TLS trust and logs. If readiness fails, check resolver, policy freshness, TLS permissions and accounting volume. The scratch image has no shell. Do not print unfiltered environment or Compose configuration containing secrets.
+
+## Upgrade proxy-eu-01 to credential-free HTTP
+
+Deploy Backend with migration 126 first, retaining the existing node tokens. Confirm the migration is clean and the API's Backend Proxy feature is enabled. Deploy the updated dashboard after Backend. Set `http-port: 8080` for `proxy-eu-01` under `network.proxy-nodes` or set the advertised HTTP port in Admin Network. The advertised port must match the listener's registered port.
+
+Run the following on the edge host after approval. Set `EDGE_PROXY_RELEASE` to the reviewed Edge Proxy Git tag or full commit. Preserve the existing COMPOSE_PROJECT_NAME, TLS directory, .env secrets and accounting volume. The initial test binding is loopback. Check that the selected port and bind address are free with `ss -lntp`.
+
+```sh
+cd /opt/wraplink/edge-proxy
+umask 077
+cp -p .env .env.before-proxy-http
+git rev-parse HEAD > .revision.before-proxy-http
+docker compose ps
+docker compose images edge-proxy
+git fetch origin
+git switch --detach "${EDGE_PROXY_RELEASE:?Set the reviewed Edge Proxy tag or commit}"
+EDGE_PROXY_HTTP_BIND_IP=127.0.0.1 EDGE_PROXY_HTTP_PORT=8080 bash scripts/deploy.sh --http
+docker compose -f compose.yml -f compose.http.yml exec edge-proxy /edge-proxy healthcheck ready
+```
+
+Set `EDGE_PROXY_HTTP_BIND_IP=185.194.191.11` in the private .env only if that address is assigned to this host and the Docker ingress preserves the client's source IP. For NATed deployments, use the actual local ingress address. Never accept connections through a forwarding hop that collapses the clients to one source address. For IPv6, first verify native, source-preserving IPv6 ingress with a separate address and client. Docker's IPv6-to-IPv4 userland forwarding can hide the source.
+
+Apply the site's firewall policy before running the public deployment. Allow only the intended ingress interfaces and address families, and test rules against Docker's published-port forwarding chain. Initially fence TCP 8080 to staging source addresses. Keep TCP 1080/8443 unchanged. Deny egress to private, link-local, metadata and infrastructure networks, including public control-plane addresses. Allow Backend HTTPS and the configured resolver for the process's control traffic. Set `EDGE_PROXY_BLOCKED_NETWORKS` to public infrastructure CIDRs that clients must never reach. The outbound proxy dialer rejects those CIDRs without affecting Backend API calls.
+
+```sh
+cd /opt/wraplink/edge-proxy
+bash scripts/deploy.sh --http
+docker compose -f compose.yml -f compose.http.yml ps edge-proxy
+```
+
+From an unapproved client network, both of these must fail with a proxy 403. Select **Proxy** and click **Connect** from that network, then repeat. Test **Disconnect** with a transfer in progress and repeat both commands after the lease is revoked.
+
+```sh
+curl --noproxy '' --proxy http://proxy-eu-01.wraplink.ir:8080 https://example.com
+curl --noproxy '' --proxy http://proxy-eu-01.wraplink.ir:8080 http://example.com
+```
+
+During rollback, close public TCP 8080 and recreate only Edge Proxy. Keep the upgraded Backend running during the rollback so it can accept outstanding settlements. Keep the same Compose project and volume. Never use `docker compose down -v`.
+
+```sh
+cd /opt/wraplink/edge-proxy
+cp -p .env.before-proxy-http .env
+git switch --detach "$(cat .revision.before-proxy-http)"
+bash scripts/deploy.sh
+docker compose exec edge-proxy /edge-proxy healthcheck ready
+```
+
+If reverting Backend too, first stop plaintext ingress on every node, wait for the in-flight usage reports and inspect accounting reconciliation, then roll back migration 126. Its down migration revokes IP-only identities and retains their accounting and session history. The standalone edge rollout only recreates the Proxy service. Leave `edge-eu-02` and its deployment untouched.

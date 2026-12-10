@@ -55,7 +55,7 @@ func New(rules []Rule) (*Engine, error) {
 	for _, r := range rules {
 		d, err := Normalize(r.Domain)
 		if strings.Contains(r.Domain, "*") {
-			if r.Action != Rejected && r.Action != Normal {
+			if r.Action != Rejected && r.Action != Normal && r.Action != SpecificIP {
 				return nil, fmt.Errorf("unsupported wildcard action")
 			}
 			d = strings.ToLower(strings.TrimSuffix(r.Domain, "."))
@@ -116,6 +116,7 @@ func (e *Engine) Evaluate(host string) (Rule, error) {
 	}
 	result := Rule{Domain: d, Action: Normal}
 	matched := false
+	bestLabels := 0
 	for suffix := d; ; {
 		if r, ok := e.rules[suffix]; ok {
 			if r.Action == Rejected {
@@ -124,6 +125,7 @@ func (e *Engine) Evaluate(host string) (Rule, error) {
 			if !matched {
 				result = r
 				matched = true
+				bestLabels = strings.Count(suffix, ".") + 1
 			}
 		}
 		i := strings.IndexByte(suffix, '.')
@@ -132,6 +134,18 @@ func (e *Engine) Evaluate(host string) (Rule, error) {
 		}
 		suffix = suffix[i+1:]
 	}
+	for _, rule := range e.patterns {
+		if rule.Action == Rejected || !wildcardMatch(rule.Domain, d) {
+			continue
+		}
+		literalLabels := strings.Count(rule.Domain, ".") + 1 - strings.Count(rule.Domain, "*")
+		if literalLabels > bestLabels || (literalLabels == bestLabels &&
+			strings.Contains(result.Domain, "*") && rule.Domain < result.Domain) {
+			result = rule
+			bestLabels = literalLabels
+		}
+	}
+
 	return result, nil
 }
 

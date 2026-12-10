@@ -13,6 +13,9 @@ type Config struct {
 	NodeID, Region, SOCKSListen, HTTPListen, DNSAddress string
 	DialTimeout, HandshakeTimeout                       time.Duration
 	MaxConnections                                      int
+	PlainHTTPListen                                     string
+	HTTPPort                                            int
+	IPAuthEnabled                                       bool
 }
 
 func Load() (Config, error) { return Parse(os.Getenv) }
@@ -26,9 +29,30 @@ func Parse(get func(string) string) (Config, error) {
 	c := Config{
 		NodeID: get("EDGE_PROXY_NODE_ID"), Region: get("EDGE_PROXY_REGION"),
 		SOCKSListen: value("EDGE_PROXY_SOCKS_LISTEN", "127.0.0.1:1080"),
-		HTTPListen:  value("EDGE_PROXY_HTTP_LISTEN", "127.0.0.1:8080"),
+		HTTPListen:  value("EDGE_PROXY_HTTP_LISTEN", "127.0.0.1:8443"),
 		DNSAddress:  get("EDGE_PROXY_DNS_ADDRESS"),
 	}
+	httpEnabled, err := strconv.ParseBool(value("EDGE_PROXY_HTTP_ENABLED", "false"))
+	if err != nil {
+		return c, fmt.Errorf("invalid EDGE_PROXY_HTTP_ENABLED")
+	}
+	c.IPAuthEnabled, err = strconv.ParseBool(value("EDGE_PROXY_IP_AUTH_ENABLED", "false"))
+	if err != nil || (httpEnabled && !c.IPAuthEnabled) {
+		return c, fmt.Errorf("HTTP proxy requires IP authorization")
+	}
+	if httpEnabled {
+		c.HTTPPort, err = strconv.Atoi(value("EDGE_PROXY_HTTP_PORT", "8080"))
+		if err != nil || c.HTTPPort < 1 || c.HTTPPort > 65535 {
+			return c, fmt.Errorf("invalid EDGE_PROXY_HTTP_PORT")
+		}
+		if c.PlainHTTPListen = value("EDGE_PROXY_PLAIN_HTTP_LISTEN", net.JoinHostPort("127.0.0.1", strconv.Itoa(c.HTTPPort))); c.PlainHTTPListen == c.HTTPListen || c.PlainHTTPListen == c.SOCKSListen {
+			return c, fmt.Errorf("listeners must differ")
+		}
+		if _, port, err := net.SplitHostPort(c.PlainHTTPListen); err != nil || port != strconv.Itoa(c.HTTPPort) {
+			return c, fmt.Errorf("plaintext listen address must use EDGE_PROXY_HTTP_PORT")
+		}
+	}
+
 	if c.NodeID == "" || c.Region == "" || c.DNSAddress == "" {
 		return c, fmt.Errorf("node ID, region and upstream DNS are required")
 	}
@@ -49,7 +73,6 @@ func Parse(get func(string) string) (Config, error) {
 	if c.SOCKSListen == c.HTTPListen {
 		return c, fmt.Errorf("listeners must differ")
 	}
-	var err error
 	c.DialTimeout, err = time.ParseDuration(value("EDGE_PROXY_DIAL_TIMEOUT", "10s"))
 	if err != nil || c.DialTimeout <= 0 {
 		return c, fmt.Errorf("invalid dial timeout")

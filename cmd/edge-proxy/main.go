@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -67,6 +68,7 @@ func run() error {
 	production := os.Getenv("EDGE_PROXY_AUTH_TOKEN") != ""
 	var authenticate func(context.Context, string, string) bool
 	var authorize func(context.Context, string, string) (auth.Grant, error)
+	var authorizeIP func(context.Context, net.Addr) (auth.Grant, error)
 	var renew func(context.Context, string, string) (auth.Grant, error)
 	var usage *accounting.Client
 	var tlsConfig *tls.Config
@@ -84,6 +86,9 @@ func run() error {
 		backend := auth.Backend{URL: base + "/api/v1/internal/network/proxy/authenticate", NodeID: c.NodeID, Token: token}
 		authorize = backend.Validate
 		renew = backend.Renew
+		if c.IPAuthEnabled {
+			authorizeIP = backend.ValidateIP
+		}
 		spoolDir := os.Getenv("EDGE_PROXY_USAGE_SPOOL_DIR")
 		if spoolDir == "" {
 			return errors.New("production usage spool directory required")
@@ -93,6 +98,9 @@ func run() error {
 			log.Printf("accounting recovery: %v", err)
 		}
 	} else {
+		if c.IPAuthEnabled {
+			return errors.New("IP authorization requires a production backend")
+		}
 		// Static credentials are development-only; never bind them publicly.
 		for _, a := range []string{c.SOCKSListen, c.HTTPListen} {
 			h, _, _ := net.SplitHostPort(a)
@@ -111,9 +119,85 @@ func run() error {
 	defer stop()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var current func() *policy.Engine
+	if base := os.Getenv("EDGE_PROXY_BACKEND_URL"); base != "" {
+		store := &policy.Store{}
+		backend := controlplane.Backend{BaseURL: base, Key: os.Getenv("EDGE_PROXY_NETWORK_CONTROL_KEY"), Store: store, TTL: 5 * time.Minute}
+		if err := backend.Sync(ctx); err != nil {
+			return fmt.Errorf("initial policy sync: %w", err)
+		}
+		current = store.Current
+		go func() {
+			_ = backend.Run(ctx, 10*time.Second, func(err error) { log.Printf("policy refresh failed: %v", err) })
+		}()
+	} else {
+		raw, err := os.ReadFile(os.Getenv("EDGE_PROXY_POLICY_FILE"))
+		if err != nil {
+			return err
+		}
+		var rules []policy.Rule
+		if err := json.Unmarshal(raw, &rules); err != nil {
+			return err
+		}
+		if rules == nil {
+			return errors.New("policy file must contain an array")
+		}
+		p, err := policy.New(rules)
+		if err != nil {
+			return err
+		}
+		current = func() *policy.Engine { return p }
+	}
+	d := resolver.Dialer{Policy: current, Resolver: resolver.DNS{Address: c.DNSAddress}, Timeout: c.DialTimeout}
+	if base, err := url.Parse(os.Getenv("EDGE_PROXY_BACKEND_URL")); err == nil && base.Hostname() != "" {
+		if name, err := policy.Normalize(base.Hostname()); err == nil {
+			d.BlockedHosts = append(d.BlockedHosts, name)
+		} else if ip, err := netip.ParseAddr(base.Hostname()); err == nil {
+			ip = ip.Unmap()
+			d.BlockedNetworks = append(d.BlockedNetworks, netip.PrefixFrom(ip, ip.BitLen()))
+		}
+	}
+	for value := range strings.SplitSeq(os.Getenv("EDGE_PROXY_BLOCKED_NETWORKS"), ",") {
+		if value = strings.TrimSpace(value); value == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil || prefix.Addr().Is4In6() {
+			return errors.New("invalid EDGE_PROXY_BLOCKED_NETWORKS")
+		}
+		d.BlockedNetworks = append(d.BlockedNetworks, prefix)
+	}
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		return err
+	}
+	for _, address := range addresses {
+		if prefix, err := netip.ParsePrefix(address.String()); err == nil {
+			ip := prefix.Addr().Unmap()
+			d.BlockedNetworks = append(d.BlockedNetworks, netip.PrefixFrom(ip, ip.BitLen()))
+		}
+	}
+	sl, err := net.Listen("tcp", c.SOCKSListen)
+	if err != nil {
+		return err
+	}
+	defer sl.Close()
+	hl, err := net.Listen("tcp", c.HTTPListen)
+	if err != nil {
+		return err
+	}
+	defer hl.Close()
+	var plain net.Listener
+	if c.PlainHTTPListen != "" {
+		plain, err = net.Listen("tcp", c.PlainHTTPListen)
+		if err != nil {
+			return err
+		}
+		defer plain.Close()
+	}
 	var lastRegistration atomic.Int64
 	if usage != nil {
-		if err := usage.RegisterNode(ctx, c.Region, c.MaxConnections); err != nil {
+		if err := usage.RegisterNode(ctx, c.Region, c.MaxConnections, c.HTTPPort); err != nil {
 			return fmt.Errorf("proxy registration: %w", err)
 		}
 		lastRegistration.Store(time.Now().Unix())
@@ -145,7 +229,7 @@ func run() error {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					if err := usage.RegisterNode(ctx, c.Region, c.MaxConnections); err != nil {
+					if err := usage.RegisterNode(ctx, c.Region, c.MaxConnections, c.HTTPPort); err != nil {
 						log.Printf("proxy heartbeat failed: %v", err)
 					} else {
 						lastRegistration.Store(time.Now().Unix())
@@ -154,46 +238,6 @@ func run() error {
 			}
 		}()
 	}
-	var current func() *policy.Engine
-	if base := os.Getenv("EDGE_PROXY_BACKEND_URL"); base != "" {
-		store := &policy.Store{}
-		backend := controlplane.Backend{BaseURL: base, Key: os.Getenv("EDGE_PROXY_NETWORK_CONTROL_KEY"), Store: store, TTL: 5 * time.Minute}
-		if err := backend.Sync(ctx); err != nil {
-			return fmt.Errorf("initial policy sync: %w", err)
-		}
-		current = store.Current
-		go func() {
-			_ = backend.Run(ctx, 10*time.Second, func(err error) { log.Printf("policy refresh failed: %v", err) })
-		}()
-	} else {
-		raw, err := os.ReadFile(os.Getenv("EDGE_PROXY_POLICY_FILE"))
-		if err != nil {
-			return err
-		}
-		var rules []policy.Rule
-		if err := json.Unmarshal(raw, &rules); err != nil {
-			return err
-		}
-		if rules == nil {
-			return errors.New("policy file must contain an array")
-		}
-		p, err := policy.New(rules)
-		if err != nil {
-			return err
-		}
-		current = func() *policy.Engine { return p }
-	}
-	d := resolver.Dialer{Policy: current, Resolver: resolver.DNS{Address: c.DNSAddress}, Timeout: c.DialTimeout}
-	sl, err := net.Listen("tcp", c.SOCKSListen)
-	if err != nil {
-		return err
-	}
-	defer sl.Close()
-	hl, err := net.Listen("tcp", c.HTTPListen)
-	if err != nil {
-		return err
-	}
-	defer hl.Close()
 	slots := make(chan struct{}, c.MaxConnections)
 	sl = limitedListener{sl, slots}
 	hl = limitedListener{hl, slots}
@@ -203,24 +247,36 @@ func run() error {
 		sl = tls.NewListener(sl, tlsConfig.Clone())
 		hl = tls.NewListener(hl, tlsConfig.Clone())
 	}
-	socks := socks5.Server{Authenticate: authenticate, Authorize: authorize, Renew: renew, Accounting: usage, Dial: d.DialContext, HandshakeTimeout: c.HandshakeTimeout}
-	connect := httpconnect.Server{Authenticate: authenticate, Authorize: authorize, Renew: renew, Accounting: usage, Dial: d.DialContext, Context: ctx, HandshakeTimeout: c.HandshakeTimeout}
+	limiter := httpconnect.NewRequestLimiter()
+	socks := socks5.Server{AuthorizeIP: authorizeIP, AllowRequest: limiter.Allow, Authenticate: authenticate, Authorize: authorize, Renew: renew, Accounting: usage, Dial: d.DialContext, HandshakeTimeout: c.HandshakeTimeout}
+	connect := httpconnect.Server{AuthorizeIP: authorizeIP, AllowRequest: limiter.Allow, Authenticate: authenticate, Authorize: authorize, Renew: renew, Accounting: usage, Dial: d.DialContext, Context: ctx, HandshakeTimeout: c.HandshakeTimeout}
 	var httpHandlers sync.WaitGroup
 	var httpGate sync.Mutex
 	httpClosing := false
-	hs := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		httpGate.Lock()
-		if httpClosing {
+	newHTTPServer := func(handler httpconnect.Server) *http.Server {
+		return &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpGate.Lock()
+			if httpClosing {
+				httpGate.Unlock()
+				http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			httpHandlers.Add(1)
 			httpGate.Unlock()
-			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		httpHandlers.Add(1)
-		httpGate.Unlock()
-		defer httpHandlers.Done()
-		connect.ServeHTTP(w, r)
-	}), ReadHeaderTimeout: c.HandshakeTimeout, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
-	errs := make(chan error, 2)
+			defer httpHandlers.Done()
+			handler.ServeHTTP(w, r)
+		}), ReadHeaderTimeout: c.HandshakeTimeout, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	}
+	hs := newHTTPServer(connect)
+	listenerCount := 2
+	var plainServer *http.Server
+	if plain != nil {
+		spec := connect
+		spec.Plaintext = true
+		plainServer = newHTTPServer(spec)
+		listenerCount++
+	}
+	errs := make(chan error, listenerCount)
 	var wg sync.WaitGroup
 	go func() {
 		for {
@@ -234,16 +290,32 @@ func run() error {
 		}
 	}()
 	go func() { errs <- hs.Serve(hl) }()
+	if plainServer != nil {
+		go func() { errs <- plainServer.Serve(limitedListener{plain, slots}) }()
+	}
+	closeHTTP := func() {
+		httpGate.Lock()
+		httpClosing = true
+		httpGate.Unlock()
+		hs.Close()
+		hl.Close()
+		if plainServer != nil {
+			plainServer.Close()
+			plain.Close()
+		}
+	}
 	log.Printf("proxy started: node=%s region=%s production=%t", c.NodeID, c.Region, production)
 	if address := os.Getenv("EDGE_PROXY_HEALTH_LISTEN"); address != "" {
 		listener, err := net.Listen("tcp", address)
 		if err != nil {
 			cancel()
 			sl.Close()
-			hs.Close()
-			<-errs
-			<-errs
+			closeHTTP()
+			for range listenerCount {
+				<-errs
+			}
 			wg.Wait()
+			httpHandlers.Wait()
 			return err
 		}
 		health := &http.Server{ReadHeaderTimeout: 2 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -270,18 +342,12 @@ func run() error {
 	case <-ctx.Done():
 	case err := <-errs:
 		result = fmt.Errorf("listener stopped: %w", err)
+		listenerCount--
 	}
 	cancel()
-	httpGate.Lock()
-	httpClosing = true
-	httpGate.Unlock()
 	sl.Close()
-	hs.Close()
-	// Wait for accept loop before waiting for its handlers.
-	if result == nil {
-		<-errs
-		<-errs
-	} else {
+	closeHTTP()
+	for range listenerCount {
 		<-errs
 	}
 	wg.Wait()
