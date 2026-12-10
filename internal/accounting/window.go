@@ -65,6 +65,11 @@ func (w *Window) Write(ctx context.Context, upload bool, p []byte, write func([]
 			w.session.ReservationID = r.ID
 		}
 		if !w.activated {
+			// A crash can occur after Backend commits activation and before
+			// the first write. Persist the zero-count checkpoint first.
+			if err := w.checkpoint(0, false); err != nil {
+				return total, err
+			}
 			if err := w.client.Activate(ctx, w.reservation.ID); err != nil {
 				return total, err
 			}
