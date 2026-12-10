@@ -153,7 +153,14 @@ set -euo pipefail
 [[ "${RENEWED_LINEAGE:-}" == /etc/letsencrypt/live/proxy-eu-01.wraplink.ir ]] || exit 0
 cd /opt/edge-proxy
 bash scripts/setup-tls.sh "$RENEWED_LINEAGE" /etc/wraplink/proxy-tls
-docker compose up -d --no-deps --force-recreate --wait edge-proxy
+docker compose restart edge-proxy
+for attempt in {1..30}; do
+    if docker compose exec -T edge-proxy /edge-proxy healthcheck ready; then
+        exit 0
+    fi
+    sleep 2
+done
+exit 1
 EOF
 chmod 0700 /etc/letsencrypt/renewal-hooks/deploy/50-wraplink-proxy
 systemctl enable --now certbot.timer
@@ -161,7 +168,7 @@ certbot renew --dry-run
 systemctl list-timers certbot.timer
 ```
 
-The hook recreates only Edge Proxy, causing a brief interruption. It ignores other certificate lineages. Test the hook separately during an approved maintenance window; dry-run alone does not execute deploy hooks by default.
+The hook restarts only Edge Proxy, preserving the running container’s port mappings and Compose overlays. The restart briefly interrupts Proxy connections. It ignores other certificate lineages. Test the hook separately during an approved maintenance window; dry-run alone does not execute deploy hooks by default.
 
 ## 7. Upgrade and troubleshooting
 
@@ -172,6 +179,8 @@ If registration fails, check Backend flags, node token, control key, HTTPS allow
 ## Upgrade proxy-eu-01 to credential-free HTTP
 
 Deploy Backend with migration 126 first, retaining the existing node tokens. Confirm the migration is clean and the API's Backend Proxy feature is enabled. Deploy the updated dashboard after Backend. Set `http-port: 8080` for `proxy-eu-01` under `network.proxy-nodes` or set the advertised HTTP port in Admin Network. The advertised port must match the listener's registered port.
+
+If an existing certificate hook uses `docker compose up --force-recreate`, update it to the restart-based command above before enabling the HTTP overlay. Keep the installation path in the hook consistent with the production checkout.
 
 Run the following on the edge host after approval. Set `EDGE_PROXY_RELEASE` to the reviewed Edge Proxy Git tag or full commit. Preserve the existing COMPOSE_PROJECT_NAME, TLS directory, .env secrets and accounting volume. The initial test binding is loopback. Check that the selected port and bind address are free with `ss -lntp`.
 
