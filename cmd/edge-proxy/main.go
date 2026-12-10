@@ -54,7 +54,7 @@ func run()error{
   authorize=backend.Validate
   spoolDir:=os.Getenv("EDGE_PROXY_USAGE_SPOOL_DIR")
   if spoolDir==""{return errors.New("production usage spool directory required")}
-  usage=&accounting.Client{BaseURL:base,NodeID:c.NodeID,Token:token,Spool:&accounting.Spool{Dir:spoolDir}}
+  usage=&accounting.Client{BaseURL:base,NodeID:c.NodeID,Token:token,Spool:&accounting.Spool{Dir:spoolDir},Registry:&accounting.Registry{}}
  }else{
  // Static credentials are development-only; never bind them publicly.
  for _,a:=range []string{c.SOCKSListen,c.HTTPListen}{
@@ -67,6 +67,7 @@ func run()error{
  if usage!=nil{
   if err:=usage.Spool.Replay(ctx,*usage);err!=nil{return fmt.Errorf("usage recovery: %w",err)}
   if err:=usage.RegisterNode(ctx,c.Region);err!=nil{return fmt.Errorf("proxy registration: %w",err)}
+  go func(){if err:=usage.RunCommands(ctx);err!=nil&&ctx.Err()==nil{log.Printf("proxy command polling failed: %v",err);cancel()}}()
   go func(){
    ticker:=time.NewTicker(10*time.Second);defer ticker.Stop()
    for{select{
