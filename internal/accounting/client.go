@@ -97,6 +97,14 @@ func (c Client) Settle(ctx context.Context, id string, up, down int64) error {
 	return c.call(ctx, "usage/settle", map[string]any{"reservation_id": id, "upload_bytes": up, "download_bytes": down}, 204, nil)
 }
 
+func (c Client) Reconciled(ctx context.Context, id string) (bool, error) {
+	var receipt struct {
+		Reconciled bool `json:"reconciled"`
+	}
+	err := c.call(ctx, "usage/reconciled", map[string]any{"reservation_id": id}, 200, &receipt)
+	return receipt.Reconciled, err
+}
+
 type SessionReport struct {
 	SessionID, ReservationID, ClientIP string
 	ConnectedAt                        time.Time

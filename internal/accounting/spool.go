@@ -16,9 +16,10 @@ type Settlement struct {
 	Upload, Download int64
 }
 type Spool struct {
-	Dir     string
-	mu      sync.Mutex
-	entries map[string]struct{}
+	Dir         string
+	mu          sync.Mutex
+	entries     map[string]struct{}
+	interrupted []string
 }
 
 const maxPendingSettlements = 10000
@@ -194,6 +195,7 @@ func (s *Spool) Recover() error {
 			return err
 		}
 		if record.Pending != 0 {
+			s.interrupted = append(s.interrupted, record.ID)
 			unresolved++
 			continue
 		}
@@ -209,6 +211,10 @@ func (s *Spool) Recover() error {
 
 // Replay retries finalized windows. A concurrent settlement can remove an entry.
 func (s *Spool) Replay(ctx context.Context, c Client) error {
+	return errors.Join(s.replaySettlements(ctx, c), s.replayInterrupted(ctx, c.Reconciled))
+}
+
+func (s *Spool) replaySettlements(ctx context.Context, c Client) error {
 	s.mu.Lock()
 	err := s.initialize()
 	s.mu.Unlock()
@@ -262,4 +268,23 @@ func (s *Spool) Replay(ctx context.Context, c Client) error {
 		return errors.New("invalid settlement spool entry requires reconciliation")
 	}
 	return nil
+}
+
+// replayInterrupted checks only write intents found at startup. Active writes
+// owned by this process are never eligible for removal by the replay loop.
+func (s *Spool) replayInterrupted(ctx context.Context, receipt func(context.Context, string) (bool, error)) error {
+	pending := s.interrupted[:0]
+	var result error
+	for _, id := range s.interrupted {
+		done, err := receipt(ctx, id)
+		if err == nil && done {
+			err = s.removeFile(id + ".active")
+		}
+		if err != nil || !done {
+			pending = append(pending, id)
+			result = errors.Join(result, err)
+		}
+	}
+	s.interrupted = pending
+	return result
 }

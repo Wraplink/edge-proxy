@@ -1,6 +1,7 @@
 package accounting
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -67,4 +68,19 @@ func TestRecoverPromotesCompletedWriteAndPreservesInterruptedIntent(t *testing.T
 	if _, err = os.Stat(filepath.Join(s.Dir, interrupted.ID+".json")); !os.IsNotExist(err) {
 		t.Fatal("unknown bytes were finalized")
 	}
+	for _, audited := range []bool{false, true} {
+		if err := restarted.replayInterrupted(t.Context(), func(_ context.Context, id string) (bool, error) {
+			if id != interrupted.ID {
+				t.Fatalf("unexpected receipt check for %s", id)
+			}
+			return audited, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := os.Stat(filepath.Join(s.Dir, interrupted.ID+".active"))
+		if audited && !os.IsNotExist(err) || !audited && err != nil {
+			t.Fatalf("audited=%t: wrong checkpoint state: %v", audited, err)
+		}
+	}
+
 }
