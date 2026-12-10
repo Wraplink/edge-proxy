@@ -19,6 +19,7 @@ type Grant struct {
 	UserID         string    `json:"user_id"`
 	CredentialID   string    `json:"credential_id"`
 	SubscriptionID string    `json:"subscription_id"`
+	TunnelID       string    `json:"tunnel_id"`
 	Ticket         string    `json:"ticket,omitempty"`
 	Allowed        bool      `json:"allowed"`
 	ExpiresAt      time.Time `json:"expires_at"`
@@ -29,18 +30,18 @@ func (b Backend) Validate(ctx context.Context, user, password string) (Grant, er
 		return Grant{}, errors.New("invalid credentials")
 	}
 	grant, err := b.grant(ctx, b.URL, map[string]string{"node_id": b.NodeID, "username": user, "password": password})
-	if err == nil && grant.Ticket == "" {
+	if err == nil && (grant.Ticket == "" || grant.TunnelID == "") {
 		return Grant{}, errors.New("missing proxy tunnel ticket")
 	}
 	return grant, err
 }
 
-func (b Backend) Renew(ctx context.Context, ticket string) (Grant, error) {
+func (b Backend) Renew(ctx context.Context, tunnel, ticket string) (Grant, error) {
 	url, ok := strings.CutSuffix(b.URL, "/authenticate")
 	if !ok || ticket == "" {
 		return Grant{}, errors.New("invalid tunnel renewal")
 	}
-	return b.grant(ctx, url+"/renew", map[string]string{"node_id": b.NodeID, "ticket": ticket})
+	return b.grant(ctx, url+"/renew", map[string]string{"node_id": b.NodeID, "ticket": ticket, "tunnel_id": tunnel})
 }
 
 func (b Backend) grant(ctx context.Context, endpoint string, input map[string]string) (Grant, error) {

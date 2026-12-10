@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -51,7 +52,7 @@ func (s *Spool) initialize() error {
 	}
 	entries := make(map[string]struct{}, len(files))
 	for _, file := range files {
-		if filepath.Ext(file.Name()) == ".json" {
+		if ext := filepath.Ext(file.Name()); ext == ".json" || ext == ".active" {
 			entries[file.Name()] = struct{}{}
 		}
 	}
@@ -65,10 +66,23 @@ func (s *Spool) Save(v Settlement) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.saveLocked(v.ID+".json", v); err != nil {
+		return err
+	}
+	return s.removeFileLocked(v.ID + ".active")
+}
+
+// save atomically publishes a record and persists the directory entry.
+func (s *Spool) save(name string, v any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveLocked(name, v)
+}
+
+func (s *Spool) saveLocked(name string, v any) error {
 	if err := s.initialize(); err != nil {
 		return err
 	}
-	name := v.ID + ".json"
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -106,17 +120,91 @@ func (s *Spool) Remove(id string) error {
 	if !validID.MatchString(id) {
 		return errors.New("invalid settlement ID")
 	}
+	return s.removeFile(id + ".json")
+}
+
+func (s *Spool) removeFile(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.removeFileLocked(name)
+}
+
+func (s *Spool) removeFileLocked(name string) error {
 	if err := s.initialize(); err != nil {
 		return err
 	}
-	name := id + ".json"
 	if err := os.Remove(filepath.Join(s.Dir, name)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	delete(s.entries, name)
 	return s.sync()
+}
+
+type writeCheckpoint struct {
+	Settlement
+	Pending       int64
+	UploadPending bool
+}
+
+func (s *Spool) checkpoint(v writeCheckpoint) error {
+	if !validID.MatchString(v.ID) || v.Upload < 0 || v.Download < 0 || v.Pending < 0 {
+		return errors.New("invalid write checkpoint")
+	}
+	return s.save(v.ID+".active", v)
+}
+
+// Recover runs before accepting connections. An outstanding write intent means
+// the process could have died inside the socket write or before persisting its
+// result. Leave that record intact for reconciliation.
+func (s *Spool) Recover() error {
+	if err := os.MkdirAll(s.Dir, 0700); err != nil {
+		return err
+	}
+	files, err := os.ReadDir(s.Dir)
+	if err != nil {
+		return err
+	}
+	var unresolved int
+	for _, file := range files {
+		name := file.Name()
+		if filepath.Ext(name) != ".active" {
+			continue
+		}
+		info, err := file.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() > 4096 {
+			return errors.New("invalid write checkpoint file")
+		}
+		raw, err := os.ReadFile(filepath.Join(s.Dir, name))
+		if err != nil {
+			return err
+		}
+		var record writeCheckpoint
+		if err = json.Unmarshal(raw, &record); err != nil || !validID.MatchString(record.ID) || name != record.ID+".active" || record.Upload < 0 || record.Download < 0 || record.Pending < 0 {
+			return errors.New("invalid write checkpoint")
+		}
+		if _, err := os.Stat(filepath.Join(s.Dir, record.ID+".json")); err == nil {
+			if err = s.removeFile(name); err != nil {
+				return err
+			}
+			continue
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if record.Pending != 0 {
+			unresolved++
+			continue
+		}
+		if err = s.Save(record.Settlement); err != nil {
+			return err
+		}
+	}
+	if unresolved > 0 {
+		return fmt.Errorf("%d interrupted socket writes require reconciliation", unresolved)
+	}
+	return nil
 }
 
 // Replay retries finalized windows. A concurrent settlement can remove an entry.

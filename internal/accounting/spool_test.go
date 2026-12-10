@@ -38,3 +38,33 @@ func TestSpoolRejectsInvalid(t *testing.T) {
 		t.Fatal("negative counter accepted")
 	}
 }
+
+func TestRecoverPromotesCompletedWriteAndPreservesInterruptedIntent(t *testing.T) {
+	s := &Spool{Dir: t.TempDir()}
+	completed := Settlement{ID: "12345678-1234-1234-1234-123456789abc", Upload: 7, Download: 9}
+	interrupted := Settlement{ID: "12345678-1234-1234-1234-123456789abd", Upload: 2}
+	if err := s.checkpoint(writeCheckpoint{Settlement: completed}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.checkpoint(writeCheckpoint{Settlement: interrupted, Pending: 4, UploadPending: true}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &Spool{Dir: s.Dir}
+	if err := restarted.Recover(); err == nil {
+		t.Fatal("interrupted write was not identified")
+	}
+	data, err := os.ReadFile(filepath.Join(s.Dir, completed.ID+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recovered Settlement
+	if err = json.Unmarshal(data, &recovered); err != nil || recovered != completed {
+		t.Fatalf("incorrect recovered settlement: %+v %v", recovered, err)
+	}
+	if _, err = os.Stat(filepath.Join(s.Dir, interrupted.ID+".active")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(s.Dir, interrupted.ID+".json")); !os.IsNotExist(err) {
+		t.Fatal("unknown bytes were finalized")
+	}
+}

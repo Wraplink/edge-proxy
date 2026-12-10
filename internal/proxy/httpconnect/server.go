@@ -15,7 +15,7 @@ import (
 type Server struct {
 	Accounting       *accounting.Client
 	Authorize        func(context.Context, string, string) (auth.Grant, error)
-	Renew            func(context.Context, string) (auth.Grant, error)
+	Renew            func(context.Context, string, string) (auth.Grant, error)
 	Authenticate     func(context.Context, string, string) bool
 	Dial             func(context.Context, string) (net.Conn, error)
 	Context          context.Context
@@ -79,10 +79,11 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer client.Close()
+	ticket := auth.NewTicket(grant)
 	lifetime := s.Context
 	if !grant.ExpiresAt.IsZero() {
 		var end context.CancelFunc
-		lifetime, end = auth.Maintain(lifetime, grant, func(renew context.Context) (auth.Grant, error) { return s.Renew(renew, grant.Ticket) })
+		lifetime, end = auth.Maintain(lifetime, grant, func(renew context.Context) (auth.Grant, error) { return ticket.Renew(renew, s.Renew) })
 		defer end()
 	}
 	stop := context.AfterFunc(lifetime, func() { client.Close(); upstream.Close() })
@@ -101,7 +102,7 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	cancel()
 	if s.Accounting != nil {
-		accounting.Relay(lifetime, accounting.NewWindow(*s.Accounting, grant.Ticket), client, upstream, rw.Reader)
+		accounting.Relay(lifetime, accounting.NewWindow(*s.Accounting, ticket), client, upstream, rw.Reader)
 		return
 	}
 	done := make(chan struct{}, 2)

@@ -14,7 +14,7 @@ import (
 type Server struct {
 	Accounting       *accounting.Client
 	Authorize        func(context.Context, string, string) (auth.Grant, error)
-	Renew            func(context.Context, string) (auth.Grant, error)
+	Renew            func(context.Context, string, string) (auth.Grant, error)
 	Authenticate     func(context.Context, string, string) bool
 	Dial             func(context.Context, string) (net.Conn, error)
 	HandshakeTimeout time.Duration
@@ -83,9 +83,10 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 	} else {
 		ok = s.Authenticate(handshake, string(user), string(pass))
 	}
+	ticket := auth.NewTicket(grant)
 	if ok && !grant.ExpiresAt.IsZero() {
 		var end context.CancelFunc
-		ctx, end = auth.Maintain(ctx, grant, func(renew context.Context) (auth.Grant, error) { return s.Renew(renew, grant.Ticket) })
+		ctx, end = auth.Maintain(ctx, grant, func(renew context.Context) (auth.Grant, error) { return ticket.Renew(renew, s.Renew) })
 		defer end()
 		stopGrant := context.AfterFunc(ctx, func() { c.Close() })
 		defer stopGrant()
@@ -142,7 +143,7 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 	}
 	cancel()
 	if s.Accounting != nil {
-		window := accounting.NewWindow(*s.Accounting, grant.Ticket)
+		window := accounting.NewWindow(*s.Accounting, ticket)
 		accounting.Relay(ctx, window, c, upstream, c)
 	} else {
 		relay(c, upstream)

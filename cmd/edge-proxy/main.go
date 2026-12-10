@@ -67,7 +67,7 @@ func run() error {
 	production := os.Getenv("EDGE_PROXY_AUTH_TOKEN") != ""
 	var authenticate func(context.Context, string, string) bool
 	var authorize func(context.Context, string, string) (auth.Grant, error)
-	var renew func(context.Context, string) (auth.Grant, error)
+	var renew func(context.Context, string, string) (auth.Grant, error)
 	var usage *accounting.Client
 	var tlsConfig *tls.Config
 	if production {
@@ -89,6 +89,9 @@ func run() error {
 			return errors.New("production usage spool directory required")
 		}
 		usage = &accounting.Client{BaseURL: base, NodeID: c.NodeID, Token: token, Spool: &accounting.Spool{Dir: spoolDir}, Registry: &accounting.Registry{}}
+		if err := usage.Spool.Recover(); err != nil {
+			log.Printf("accounting recovery: %v", err)
+		}
 	} else {
 		// Static credentials are development-only; never bind them publicly.
 		for _, a := range []string{c.SOCKSListen, c.HTTPListen} {

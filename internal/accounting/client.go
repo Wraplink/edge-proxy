@@ -64,7 +64,7 @@ func (c Client) call(ctx context.Context, path string, input map[string]any, sta
 	}
 	return nil
 }
-func (c Client) Reserve(ctx context.Context, ticket string, n int64) (Reservation, error) {
+func (c Client) Reserve(ctx context.Context, tunnel, ticket string, n int64) (Reservation, error) {
 	var r Reservation
 	if c.Spool != nil {
 		if err := c.Spool.CheckRoom(); err != nil {
@@ -78,7 +78,7 @@ func (c Client) Reserve(ctx context.Context, ticket string, n int64) (Reservatio
 	id[6] = (id[6] & 15) | 64
 	id[8] = (id[8] & 63) | 128
 	requestID := fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
-	input := map[string]any{"ticket": ticket, "bytes": n, "request_id": requestID, "require_activation": true}
+	input := map[string]any{"ticket": ticket, "tunnel_id": tunnel, "bytes": n, "request_id": requestID, "require_activation": true}
 	err := c.call(ctx, "usage/reserve", input, 201, &r)
 	if errors.Is(err, errUnavailable) && ctx.Err() == nil {
 		err = c.call(ctx, "usage/reserve", input, 201, &r)

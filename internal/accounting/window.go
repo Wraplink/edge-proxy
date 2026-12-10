@@ -2,9 +2,8 @@ package accounting
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
-	"fmt"
+	"github.com/Wraplink/edge-proxy/internal/auth"
 	"net"
 	"sync"
 	"time"
@@ -13,17 +12,28 @@ import (
 type Window struct {
 	mu             sync.Mutex
 	client         Client
-	ticket         string
+	ticket         *auth.Ticket
 	reservation    Reservation
 	up, down       int64
 	closed         bool
+	uncertain      bool
 	activated      bool
 	subscriptionID string
 	session        SessionReport
 }
 
-func NewWindow(c Client, ticket string) *Window {
+func NewWindow(c Client, ticket *auth.Ticket) *Window {
 	return &Window{client: c, ticket: ticket}
+}
+
+func (w *Window) reserve(ctx context.Context) (Reservation, error) {
+	var r Reservation
+	err := w.ticket.Use(func(tunnel, secret string) error {
+		var err error
+		r, err = w.client.Reserve(ctx, tunnel, secret, 4*1024*1024)
+		return err
+	})
+	return r, err
 }
 
 // Write serializes both directions so concurrent transfers cannot overspend.
@@ -43,7 +53,7 @@ func (w *Window) Write(ctx context.Context, upload bool, p []byte, write func([]
 			if err := w.settle(ctx); err != nil {
 				return total, err
 			}
-			r, err := w.client.Reserve(ctx, w.ticket, 4*1024*1024)
+			r, err := w.reserve(ctx)
 			if err != nil {
 				return total, err
 			}
@@ -68,8 +78,12 @@ func (w *Window) Write(ctx context.Context, upload bool, p []byte, write func([]
 		if n > remaining {
 			n = remaining
 		}
+		if err := w.checkpoint(n, upload); err != nil {
+			return total, err
+		}
 		written, err := write(p[:int(n)])
 		if written < 0 || int64(written) > n {
+			w.uncertain = true
 			return total, errors.New("invalid write count")
 		}
 		if upload {
@@ -81,6 +95,9 @@ func (w *Window) Write(ctx context.Context, upload bool, p []byte, write func([]
 		}
 		total += written
 		p = p[written:]
+		if checkpointErr := w.checkpoint(0, false); checkpointErr != nil {
+			return total, checkpointErr
+		}
 		if err != nil {
 			return total, err
 		}
@@ -90,7 +107,19 @@ func (w *Window) Write(ctx context.Context, upload bool, p []byte, write func([]
 	}
 	return total, nil
 }
+func (w *Window) checkpoint(pending int64, upload bool) error {
+	if w.client.Spool == nil {
+		return nil
+	}
+	return w.client.Spool.checkpoint(writeCheckpoint{
+		Settlement: Settlement{ID: w.reservation.ID, Upload: w.up, Download: w.down},
+		Pending:    pending, UploadPending: upload,
+	})
+}
 func (w *Window) settle(ctx context.Context) error {
+	if w.uncertain {
+		return errors.New("socket write count requires reconciliation")
+	}
 	if w.reservation.ID == "" {
 		return nil
 	}
@@ -117,7 +146,7 @@ func (w *Window) Close(ctx context.Context) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.closed = true
-	w.ticket = ""
+	w.ticket = nil
 	return w.settle(ctx)
 }
 
@@ -138,19 +167,13 @@ func (w *Window) Start(ctx context.Context, addr net.Addr, cancel context.Cancel
 	if err != nil {
 		return nil, err
 	}
-	var id [16]byte
-	if _, err = rand.Read(id[:]); err != nil {
-		return nil, err
-	}
-	id[6] = (id[6] & 15) | 64
-	id[8] = (id[8] & 63) | 128
-	r, err := w.client.Reserve(ctx, w.ticket, 4*1024*1024)
+	r, err := w.reserve(ctx)
 	if err != nil {
 		return nil, err
 	}
 	w.reservation = r
 	w.subscriptionID = r.SubscriptionID
-	w.session = SessionReport{SessionID: fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]), ReservationID: r.ID, ClientIP: host, ConnectedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	w.session = SessionReport{SessionID: w.ticket.ID(), ReservationID: r.ID, ClientIP: host, ConnectedAt: time.Now().UTC().Truncate(time.Microsecond)}
 	finish := func() {}
 	if w.client.Registry != nil {
 		finish, err = w.client.Registry.Add(w.session.SessionID, cancel)
