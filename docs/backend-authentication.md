@@ -1,6 +1,6 @@
-# Proxy authentication contract (proposed)
+# Proxy authentication contract
 
-This endpoint is not yet implemented in WrapLink/backend.
+Implemented in the matching WrapLink Backend release. See the [installation guide](../README.md) for deployment prerequisites.
 
 POST /api/v1/internal/network/proxy/authenticate
 
@@ -14,7 +14,7 @@ Request:
 
 Successful response:
 ```json
-{"allowed":true,"user_id":"user-uuid","credential_id":"credential-uuid","expires_at":"2027-01-01T00:00:00Z"}
+{"allowed":true,"user_id":"user-uuid","credential_id":"credential-uuid","subscription_id":"subscription-uuid","tunnel_id":"tunnel-uuid","ticket":"opaque-ticket","expires_at":"2027-01-01T00:00:00Z"}
 ```
 
 Backend requirements:
@@ -35,4 +35,4 @@ Edge requirements:
 - Protect client-facing credentials with encrypted transport.
 - Do not expose public listeners until these requirements are implemented.
 
-The current client implements validation only; the backend endpoint, tunnel grant lifecycle, and production listener wiring remain outstanding.
+The edge validates the grant, requires a tunnel ID and ticket, and renews using POST /api/v1/internal/network/proxy/renew with node_id, tunnel_id and ticket. Renewal returns a grant with a rotating ticket. The matching release implements reservation activation, settlement and durable accounting; production admission still requires the Platform release gate.
