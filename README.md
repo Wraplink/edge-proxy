@@ -4,6 +4,8 @@ Authenticated TLS SOCKS5 and HTTPS CONNECT forwarding node. Deploy independently
 
 ## Install a new Debian 13 server
 
+For a clean server, follow the [complete installation guide](docs/new-server-setup.md), including Docker installation, Cloudflare DNS-01 certificates, automatic renewal, Backend registration and verification. The [environment template](.env.example) contains all standalone deployment settings.
+
 ### 1. Prepare the central platform
 
 Before admitting traffic, follow the [Platform release and migration runbook](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md). Merging code does not upgrade production. Backend must be compatible and migrated through 125 (or a compatible later version). Complete the legacy drain/fence and strict shared-quota rollout before production admission.
