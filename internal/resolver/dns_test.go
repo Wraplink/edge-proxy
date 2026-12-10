@@ -1,0 +1,61 @@
+package resolver
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/miekg/dns"
+)
+
+func TestDNSChecksAliasesFromAddressAnswers(t *testing.T) {
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &dns.Server{PacketConn: packet, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, query *dns.Msg) {
+		reply := new(dns.Msg).SetReply(query)
+		q := query.Question[0]
+		var records []string
+		if q.Qtype == dns.TypeA {
+			switch q.Name {
+			case "alias.example.":
+				records = []string{
+					"alias.example. 30 IN CNAME nested.example.",
+					"nested.example. 30 IN CNAME blocked.example.",
+					"blocked.example. 30 IN A 8.8.8.8",
+				}
+			case "direct.example.":
+				records = []string{
+					"direct.example. 30 IN A 8.8.8.8",
+					"unrelated.example. 30 IN A 127.0.0.1",
+				}
+			}
+		}
+		for _, record := range records {
+			rr, err := dns.NewRR(record)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			reply.Answer = append(reply.Answer, rr)
+		}
+		_ = w.WriteMsg(reply)
+	})}
+	go func() { _ = server.ActivateAndServe() }()
+	t.Cleanup(func() { _ = server.Shutdown(); _ = packet.Close() })
+
+	resolver := DNS{Address: packet.LocalAddr().String()}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	allow := func(name string) bool { return name != "blocked.example." }
+	if addresses, err := resolver.Lookup(ctx, "alias.example", allow); err == nil || len(addresses) != 0 {
+		t.Fatalf("blocked alias resolved: %v, %v", addresses, err)
+	}
+	addresses, err := resolver.Lookup(ctx, "direct.example", allow)
+	if err != nil || fmt.Sprint(addresses) != "[8.8.8.8]" {
+		t.Fatalf("unexpected direct DNS result: %v, %v", addresses, err)
+	}
+}
