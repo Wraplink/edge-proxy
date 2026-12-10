@@ -1,8 +1,10 @@
 # WrapLink Edge Proxy
 
-Authenticated TLS SOCKS5 and HTTPS CONNECT forwarding node. Use the Platform Compose deployment; this repository supplies the Go service and Dockerfile.
+Authenticated TLS SOCKS5 and HTTPS CONNECT forwarding node. Deploy independently using this repository, or use the existing Platform Compose deployment.
 
 ## Install a new Debian 13 server
+
+For a clean server, follow the [complete installation guide](docs/new-server-setup.md), including Docker installation, Cloudflare DNS-01 certificates, automatic renewal, Backend registration and verification. The [environment template](.env.example) contains all standalone deployment settings.
 
 ### 1. Prepare the central platform
 
@@ -32,13 +34,11 @@ sudo apt update
 sudo apt install -y git ca-certificates openssl curl
 docker version
 docker compose version
-git clone git@github.com:Wraplink/platform.git
-cd platform
-git clone git@github.com:Wraplink/edge-proxy.git services/edge-proxy
-git -C services/edge-proxy checkout --detach cbaa573ec6e845aadc88d99f052c5c3079c391a4
+git clone git@github.com:Wraplink/edge-proxy.git
+cd edge-proxy
 ```
 
-The example Edge Proxy revision is the verified initial release merge. Pin Platform to a compatible reviewed revision (initial release: f9a0c292f007b5b2c33d7c33fe34fea09d84bf73). For later releases use the approved matching revisions.
+Check out an approved release containing the standalone Compose file. Keep Backend compatible.
 
 ### 3. DNS, TLS and firewall
 
@@ -58,10 +58,10 @@ Automate these copies and a controlled container recreation after certificate re
 
 ```sh
 umask 077
-install -m 600 config/edge-proxy.env.example .env.proxy
+install -m 600 .env.example .env
 ```
 
-Edit .env.proxy with actual values:
+Edit .env with actual values:
 
 ```dotenv
 EDGE_PROXY_NODE_ID=proxy-fra-01
@@ -77,31 +77,21 @@ EDGE_PROXY_HANDSHAKE_TIMEOUT=10s
 
 The backend URL is the HTTPS base URL, not an authentication endpoint. Replace the documentation-only resolver IP with a reachable trusted origin resolver. Never commit secrets.
 
-Create the Platform .env on this dedicated host:
-
-```dotenv
-EDGE_PROXY_ENV_FILE=.env.proxy
-EDGE_PROXY_TLS_DIR=/etc/wraplink/proxy-tls
-EDGE_PROXY_SOURCE=./services/edge-proxy
-EDGE_PROXY_IMAGE=wraplink-edge-proxy:initial-release
-EDGE_PROXY_SOCKS_PORT=1080
-EDGE_PROXY_HTTPS_PORT=8443
-```
+Set the remaining Compose variables in the same `.env`: unique `COMPOSE_PROJECT_NAME`, `EDGE_PROXY_TLS_DIR`, `EDGE_PROXY_BIND_IP`, ports and resource limits. The default bind address is loopback for safe staging; change it to the actual ingress IP only after configuring firewall restrictions. Keep the project name and accounting volume stable. For certificate renewal, use a root-owned Certbot deploy hook restricted to this lineage: run `bash /opt/edge-proxy/scripts/setup-tls.sh "$RENEWED_LINEAGE" /etc/wraplink/proxy-tls` then `cd /opt/edge-proxy && docker compose up -d --force-recreate --no-deps edge-proxy`. Adjust paths to your installation. Never run a root hook from an untrusted writable checkout.
 
 ### 5. Start and verify
 
 Keep public ingress fenced during initial verification. Use the same Compose project name for every operation on this node.
 
 ```sh
-export EDGE_PROXY_PROJECT_NAME=wraplink-proxy-fra-01
-docker compose --env-file .env -p "$EDGE_PROXY_PROJECT_NAME" -f compose.proxy.yml config --quiet
-bash scripts/deploy.sh proxy
-docker compose --env-file .env -p "$EDGE_PROXY_PROJECT_NAME" -f compose.proxy.yml ps
-docker compose --env-file .env -p "$EDGE_PROXY_PROJECT_NAME" -f compose.proxy.yml logs --tail=100 edge-proxy
-docker compose --env-file .env -p "$EDGE_PROXY_PROJECT_NAME" -f compose.proxy.yml exec edge-proxy /edge-proxy healthcheck ready
+docker compose config --quiet
+bash scripts/deploy.sh
+docker compose ps
+docker compose logs --tail=100 edge-proxy
+docker compose exec edge-proxy /edge-proxy healthcheck ready
 ```
 
-For a prebuilt approved registry image, set EDGE_PROXY_IMAGE to its digest and use `bash scripts/deploy.sh proxy --image`.
+For a prebuilt approved registry image, set EDGE_PROXY_IMAGE to its digest and use `bash scripts/deploy.sh --image`.
 
 From an authorized test client, verify the certificate and hostname on both ports:
 
