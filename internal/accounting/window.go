@@ -17,6 +17,7 @@ type Window struct {
 	reservation    Reservation
 	up, down       int64
 	closed         bool
+	activated      bool
 	subscriptionID string
 	session        SessionReport
 }
@@ -52,6 +53,15 @@ func (w *Window) Write(ctx context.Context, upload bool, p []byte, write func([]
 			}
 			w.reservation = r
 			w.session.ReservationID = r.ID
+		}
+		if !w.activated {
+			if err := w.client.Activate(ctx, w.reservation.ID); err != nil {
+				return total, err
+			}
+			w.activated = true
+			if !w.reservation.ExpiresAt.After(time.Now()) {
+				continue
+			}
 		}
 		n := int64(len(p))
 		remaining := w.reservation.Bytes - w.up - w.down
@@ -98,6 +108,7 @@ func (w *Window) settle(ctx context.Context) error {
 		}
 	}
 	w.reservation = Reservation{}
+	w.activated = false
 	w.up = 0
 	w.down = 0
 	return nil

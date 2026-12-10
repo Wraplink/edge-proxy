@@ -78,7 +78,7 @@ func (c Client) Reserve(ctx context.Context, ticket string, n int64) (Reservatio
 	id[6] = (id[6] & 15) | 64
 	id[8] = (id[8] & 63) | 128
 	requestID := fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
-	input := map[string]any{"ticket": ticket, "bytes": n, "request_id": requestID}
+	input := map[string]any{"ticket": ticket, "bytes": n, "request_id": requestID, "require_activation": true}
 	err := c.call(ctx, "usage/reserve", input, 201, &r)
 	if errors.Is(err, errUnavailable) && ctx.Err() == nil {
 		err = c.call(ctx, "usage/reserve", input, 201, &r)
@@ -89,6 +89,10 @@ func (c Client) Reserve(ctx context.Context, ticket string, n int64) (Reservatio
 	}
 	return r, err
 }
+func (c Client) Activate(ctx context.Context, id string) error {
+	return c.call(ctx, "usage/activate", map[string]any{"reservation_id": id}, 204, nil)
+}
+
 func (c Client) Settle(ctx context.Context, id string, up, down int64) error {
 	return c.call(ctx, "usage/settle", map[string]any{"reservation_id": id, "upload_bytes": up, "download_bytes": down}, 204, nil)
 }

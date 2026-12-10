@@ -286,9 +286,17 @@ func run() error {
 	return result
 }
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+	if len(os.Args) >= 2 && os.Args[1] == "healthcheck" {
+		path := "/health/live"
+		switch {
+		case len(os.Args) == 2:
+		case len(os.Args) == 3 && os.Args[2] == "ready":
+			path = "/health/ready"
+		default:
+			log.Fatal("usage: edge-proxy healthcheck [ready]")
+		}
 		client := http.Client{Timeout: 2 * time.Second}
-		resp, err := client.Get("http://" + os.Getenv("EDGE_PROXY_HEALTH_LISTEN") + "/health/live")
+		resp, err := client.Get("http://" + os.Getenv("EDGE_PROXY_HEALTH_LISTEN") + path)
 		if err != nil {
 			log.Fatal(err)
 		}
