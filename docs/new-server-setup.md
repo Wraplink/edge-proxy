@@ -148,7 +148,6 @@ For existing deployments, first upgrade Edge Proxy to a release with TLS reload 
 As root, from a trusted checkout, install the hook for the node's lineage:
 
 ```sh
-cd /opt/wraplink/edge-proxy
 bash scripts/install-certbot-hook.sh \
   /etc/letsencrypt/live/proxy-eu-01.wraplink.ir \
   /etc/wraplink/proxy-tls proxy-eu-01.wraplink.ir
