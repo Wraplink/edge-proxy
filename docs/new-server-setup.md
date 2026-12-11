@@ -87,7 +87,7 @@ nano .env
 Set the node token and control key from the central host. Set the correct Backend HTTPS base URL and reachable origin resolver. Keep the loopback bind initially. Keep COMPOSE_PROJECT_NAME unique and stable. Never commit secrets.
 
 ```sh
-bash scripts/setup-tls.sh /etc/letsencrypt/live/proxy-eu-01.wraplink.ir /etc/wraplink/proxy-tls
+bash scripts/setup-tls.sh /etc/letsencrypt/live/proxy-eu-01.wraplink.ir /etc/wraplink/proxy-tls proxy-eu-01.wraplink.ir
 openssl x509 -in /etc/wraplink/proxy-tls/fullchain.pem -noout -subject -issuer -dates
 curl -4 --noproxy '*' --connect-timeout 5 -sS -o /dev/null -w 'HTTP %{http_code}\n' https://api.wraplink.ir/api/v1/internal/network/domains
 ```
@@ -143,32 +143,32 @@ SOCKS5 requires TLS-capable clients or a local TLS wrapper. Test both protocols,
 
 ## 6. Automatic certificate renewal
 
-For the root-owned /opt/edge-proxy deployment, ensure the checkout and configuration are not writable by untrusted users. Install a root-owned hook (adjust hostname and paths if different):
+For existing deployments, first upgrade Edge Proxy to a release with TLS reload support. Use the same Compose project and include `--http` when the HTTP overlay is enabled. Keep the existing TLS mount and accounting volume. If Certbot has a scheduled renewal during the upgrade, pause it until the legacy hook has been replaced.
+
+As root, from a trusted checkout, install the hook for the node's lineage:
 
 ```sh
-install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
-cat > /etc/letsencrypt/renewal-hooks/deploy/50-wraplink-proxy <<'EOF'
-#!/bin/bash
-set -euo pipefail
-[[ "${RENEWED_LINEAGE:-}" == /etc/letsencrypt/live/proxy-eu-01.wraplink.ir ]] || exit 0
-cd /opt/edge-proxy
-bash scripts/setup-tls.sh "$RENEWED_LINEAGE" /etc/wraplink/proxy-tls
-docker compose restart edge-proxy
-for attempt in {1..30}; do
-    if docker compose exec -T edge-proxy /edge-proxy healthcheck ready; then
-        exit 0
-    fi
-    sleep 2
-done
-exit 1
-EOF
-chmod 0700 /etc/letsencrypt/renewal-hooks/deploy/50-wraplink-proxy
+bash scripts/install-certbot-hook.sh \
+  /etc/letsencrypt/live/proxy-eu-01.wraplink.ir \
+  /etc/wraplink/proxy-tls proxy-eu-01.wraplink.ir
 systemctl enable --now certbot.timer
 certbot renew --dry-run
 systemctl list-timers certbot.timer
 ```
 
-The hook restarts only Edge Proxy, preserving the running container’s port mappings and Compose overlays. The restart briefly interrupts Proxy connections. It ignores other certificate lineages. Test the hook separately during an approved maintenance window; dry-run alone does not execute deploy hooks by default.
+The installer validates the current lineage and replaces the previous `50-wraplink-proxy` hook. Re-running it is safe for the same deployment. The installed hook is self-contained and responds to the configured lineage. Remove superseded custom hooks that restart or recreate this service. A normal Certbot dry run checks renewal with the staging CA. The installer separately exercises the hook using the current production lineage.
+
+The hook checks trust, validity, hostname and key match, then atomically publishes a root-owned, group-readable `tls.pem` in the mounted directory. Keep the directory and its parents under trusted administrative control. Edge Proxy checks for a replacement every five seconds and logs the expiration timestamp when it loads one. Established connections keep their existing TLS sessions, and no listeners or volumes are recreated. Rejected replacements leave the active certificate available until it expires. Edge nodes with direct internet access can renew using Certbot directly.
+
+For externally managed certificates, omit the Certbot hook and run `bash scripts/setup-tls.sh CERT_DIRECTORY TLS_DIRECTORY TLS_HOSTNAME` after your certificate manager publishes `fullchain.pem` and `privkey.pem`. For a private issuing CA, provide its trust bundle with `SSL_CERT_FILE` for the installer and configure clients to trust that CA. Set `EDGE_PROXY_TLS_SERVER_NAME` in the node's environment to enforce the TLS hostname during application reloads. Existing separate PEM files remain supported when the managed bundle is absent.
+
+Monitor `/health/tls` on the container-local health listener or run:
+
+```sh
+docker compose exec -T edge-proxy /edge-proxy healthcheck tls
+```
+
+The TLS check returns 503 fourteen days before the active chain expires and includes the expiry timestamp in its response header. The ordinary readiness check fails once the active chain has expired. Use the service logs to investigate rejected replacements. Rollback to a pre-reload image requires refreshing its legacy PEM files with the current validated certificate and key in the mounted directory before restarting it.
 
 ## 7. Upgrade and troubleshooting
 
@@ -180,7 +180,7 @@ If registration fails, check Backend flags, node token, control key, HTTPS allow
 
 Deploy Backend with migration 126 first, retaining the existing node tokens. Confirm the migration is clean and the API's Backend Proxy feature is enabled. Deploy the updated dashboard after Backend. Set `public-ipv4: 185.194.191.11` and `http-port: 8080` for `proxy-eu-01` under `network.proxy-nodes` or configure both in Admin Network. Keep `proxy-eu-01.wraplink.ir` for TLS clients. The advertised port must match the listener's registered port.
 
-If an existing certificate hook uses `docker compose up --force-recreate`, update it to the restart-based command above before enabling the HTTP overlay. Keep the installation path in the hook consistent with the production checkout.
+Replace any legacy certificate hook that recreates the container with the [automatic renewal hook](#6-automatic-certificate-renewal) after upgrading to a release with TLS reload support.
 
 Run the following on the edge host after approval. Set `EDGE_PROXY_RELEASE` to the reviewed Edge Proxy Git tag or full commit. Preserve the existing COMPOSE_PROJECT_NAME, TLS directory, .env secrets and accounting volume. The initial test binding is loopback. Check that the selected port and bind address are free with `ss -lntp`.
 
