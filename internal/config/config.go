@@ -64,6 +64,9 @@ func Parse(get func(string) string) (Config, error) {
 		return c, fmt.Errorf("invalid EDGE_PROXY_SOCKS5_ENABLED")
 	}
 	if socksEnabled {
+		if !c.IPAuthEnabled {
+			return c, fmt.Errorf("plaintext SOCKS5 requires IP authorization")
+		}
 		c.PlainSOCKSPort, err = strconv.Atoi(value("EDGE_PROXY_SOCKS5_PORT", "1081"))
 		if err != nil || c.PlainSOCKSPort < 1 || c.PlainSOCKSPort > 65535 {
 			return c, fmt.Errorf("invalid EDGE_PROXY_SOCKS5_PORT")
