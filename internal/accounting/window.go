@@ -16,6 +16,7 @@ type Window struct {
 	reservation    Reservation
 	up, down       int64
 	closed         bool
+	protocol       string
 	uncertain      bool
 	activated      bool
 	subscriptionID string
@@ -24,6 +25,10 @@ type Window struct {
 
 func NewWindow(c Client, ticket *auth.Ticket) *Window {
 	return &Window{client: c, ticket: ticket}
+}
+
+func NewDatagramWindow(c Client, ticket *auth.Ticket) *Window {
+	return &Window{client: c, ticket: ticket, protocol: "udp"}
 }
 
 func (w *Window) reserve(ctx context.Context) (Reservation, error) {
@@ -39,6 +44,15 @@ func (w *Window) reserve(ctx context.Context) (Reservation, error) {
 // Write serializes both directions so concurrent transfers cannot overspend.
 // The writer must have a bounded write deadline.
 func (w *Window) Write(ctx context.Context, upload bool, p []byte, write func([]byte) (int, error)) (int, error) {
+	return w.write(ctx, upload, p, write, false)
+}
+
+// WriteDatagram reserves the entire packet before one socket write.
+func (w *Window) WriteDatagram(ctx context.Context, upload bool, p []byte, write func([]byte) (int, error)) (int, error) {
+	return w.write(ctx, upload, p, write, true)
+}
+
+func (w *Window) write(ctx context.Context, upload bool, p []byte, write func([]byte) (int, error), datagram bool) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
@@ -49,7 +63,8 @@ func (w *Window) Write(ctx context.Context, upload bool, p []byte, write func([]
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
-		if w.reservation.ID == "" || w.up+w.down == w.reservation.Bytes || !w.reservation.ExpiresAt.After(time.Now()) {
+		remaining := w.reservation.Bytes - w.up - w.down
+		if w.reservation.ID == "" || remaining == 0 || !w.reservation.ExpiresAt.After(time.Now()) || (datagram && remaining < int64(len(p))) {
 			if err := w.settle(ctx); err != nil {
 				return total, err
 			}
@@ -63,6 +78,10 @@ func (w *Window) Write(ctx context.Context, upload bool, p []byte, write func([]
 			}
 			w.reservation = r
 			w.session.ReservationID = r.ID
+		}
+		remaining = w.reservation.Bytes - w.up - w.down
+		if datagram && remaining < int64(len(p)) {
+			return total, errors.New("insufficient allowance for datagram")
 		}
 		if !w.activated {
 			// A crash can occur after Backend commits activation and before
@@ -79,7 +98,6 @@ func (w *Window) Write(ctx context.Context, upload bool, p []byte, write func([]
 			}
 		}
 		n := int64(len(p))
-		remaining := w.reservation.Bytes - w.up - w.down
 		if n > remaining {
 			n = remaining
 		}
@@ -105,6 +123,9 @@ func (w *Window) Write(ctx context.Context, upload bool, p []byte, write func([]
 		}
 		if err != nil {
 			return total, err
+		}
+		if datagram && written != int(n) {
+			return total, errors.New("incomplete datagram write")
 		}
 		if written == 0 {
 			return total, errors.New("empty write")
@@ -178,7 +199,7 @@ func (w *Window) Start(ctx context.Context, addr net.Addr, cancel context.Cancel
 	}
 	w.reservation = r
 	w.subscriptionID = r.SubscriptionID
-	w.session = SessionReport{SessionID: w.ticket.ID(), ReservationID: r.ID, ClientIP: host, ConnectedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	w.session = SessionReport{Protocol: w.protocol, SessionID: w.ticket.ID(), ReservationID: r.ID, ClientIP: host, ConnectedAt: time.Now().UTC().Truncate(time.Microsecond)}
 	finish := func() {}
 	if w.client.Registry != nil {
 		finish, err = w.client.Registry.Add(w.session.SessionID, cancel)

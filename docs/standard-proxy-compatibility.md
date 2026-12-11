@@ -7,7 +7,7 @@ The HTTP inbound implementations in V2Fly and Xray parse HTTP requests, handle C
 
 ## Supported TCP behavior
 
-Plain SOCKS5 is opt-in. The Compose overlay publishes TCP 1081 by default, using loopback as the initial host bind. Both SOCKS5 listeners use the same CONNECT handler, destination validation, tunnel ticket and bidirectional quota relay. Use a client that sends the domain to the proxy, such as curl with `socks5h://` or an equivalent remote-DNS option. IP-literal destinations remain denied because the original domain cannot be evaluated against domain blocks.
+Plain SOCKS5 is opt-in. The Compose overlay publishes TCP 1081 by default, using loopback as the initial host bind. Both SOCKS5 listeners use the same CONNECT handler, destination validation, tunnel ticket and bidirectional quota relay. Use a client that sends the domain to the proxy, such as curl with `socks5h://` or an equivalent remote-DNS option. Numeric IPv4 and IPv6 destinations require explicit host addresses in EDGE_PROXY_ALLOWED_LITERAL_IPS. Infrastructure and EDGE_PROXY_BLOCKED_NETWORKS always take precedence. Domain requests still evaluate domain policies and validate every DNS answer before dialing a pinned address. Numeric requests have no original hostname to evaluate, so allowlist only addresses that are safe to reach independently of any domain policy.
 
 Configure `EDGE_PROXY_SOCKS5_ENABLED=true` in the Compose .env file and set `EDGE_PROXY_SOCKS5_BIND_IP` to the intended ingress address. Set `EDGE_PROXY_SOCKS5_PORT` when 1081 conflicts with another service. The optional listeners share the existing connection limit. No extra volume or account is required. Backend migration 127 must precede registration of a SOCKS5-capable node.
 
@@ -15,7 +15,15 @@ Plain HTTP and TLS default port assignments remain 8080, 8443, and 1080. HTTP fo
 
 Both deployment scripts retain the HTTP and SOCKS5 overlays on an existing container unless explicitly disabled in the Compose .env. Existing `--http` commands still work. Use `EDGE_PROXY_HTTP_ENABLED=false` or `EDGE_PROXY_SOCKS5_ENABLED=false` to disable a listener. Set the actual port and bind variables persistently before upgrades. On a shared host, permit only intended inbound TCP ports and preserve the original client source IP.
 
-SOCKS5 UDP ASSOCIATE, numeric destinations and persistent forward-proxy connections are outside this TCP change. UDP needs a separately bounded association, source-endpoint binding, and atomic datagram reservation and settlement before it can share the production ledger. Do not open UDP ports for this build.
+## SOCKS5 UDP
+
+UDP ASSOCIATE is opt-in on the plaintext SOCKS5 listener. Set EDGE_PROXY_SOCKS5_UDP_ENABLED=true, set EDGE_PROXY_SOCKS5_UDP_ADVERTISE to the client-reachable IP, and publish EDGE_PROXY_SOCKS5_UDP_PORTS exactly as configured (default 41000–41063). Apply migration 128 first. The Compose overlay uses IPv4 ingress. A directly run daemon can bind and advertise IPv6 explicitly. UDP destinations support either address family when routing is available.
+
+Each authenticated TCP control session owns one randomly selected port from the bounded relay range. The packet source must match the TCP peer. Username/password associations must also specify their UDP source port. IP-authorized associations can omit it and pin the first valid sender. V2Fly sends its intended remote destination in UDP ASSOCIATE. An IP-authorized session using that form can send only to that destination. Public IP authorization treats devices behind the same NAT as a shared trust boundary. SOCKS5 UDP has no per-packet cryptographic authentication.
+
+Closing the control socket, losing authorization, expiring the subscription or an administrative disconnect closes the association. Accounting charges only whole application datagrams that were forwarded and excludes SOCKS framing and IP/UDP headers. A full-packet reservation must exist before forwarding. Oversized, malformed, fragmented or unauthorized packets are dropped. Completed checkpoints replay on restart. A crash between a socket write and its completed durable checkpoint requires reconciliation using the existing spool.
+
+Persistent forward-proxy requests are handled as one request per connection. UDP is exposed through SOCKS5 only.
 
 ## Acceptance checks
 
@@ -33,4 +41,4 @@ On a physical PS5, enter the node's public IPv4 and HTTP port under Proxy Server
 
 ## Rollout and rollback
 
-Apply Backend migration 127 and deploy Backend first. Roll out Edge Proxy, then Platform and Web. Preserve the node ID, project name, TLS directory and accounting volume. If rolling back Edge Proxy, explicitly disable plaintext SOCKS5 and fence its port first. Keep the updated Backend available while pending reports settle. Rolling back migration 127 removes capability metadata only. Withdraw new binaries that report the capability before reverting Backend.
+Apply Backend migrations 127 and 128 and deploy Backend first. Roll out Edge Proxy, then Platform and Web. Preserve the node ID, project name, TLS directory and accounting volume. If rolling back Edge Proxy, explicitly disable plaintext SOCKS5 and UDP and fence their ports first. Keep the updated Backend available while pending reports settle. Rollback migrations 128 and 127 remove capability metadata. The UDP history constraint is retained on rollback to preserve existing UDP session records. Withdraw new binaries that report the capability before reverting Backend.

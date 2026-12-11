@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -18,6 +19,9 @@ type Config struct {
 	PlainHTTPCredentials                                bool
 	HTTPPort                                            int
 	IPAuthEnabled                                       bool
+	UDPBind, UDPAdvertise                               netip.Addr
+	UDPFirst, UDPLast                                   uint16
+	LiteralNetworks                                     []netip.Prefix
 }
 
 func Load() (Config, error) { return Parse(os.Getenv) }
@@ -80,6 +84,40 @@ func Parse(get func(string) string) (Config, error) {
 				return c, fmt.Errorf("plaintext SOCKS5 port conflicts with another listener")
 			}
 		}
+	}
+
+	udp, err := strconv.ParseBool(value("EDGE_PROXY_SOCKS5_UDP_ENABLED", "false"))
+	if err != nil || (udp && !socksEnabled) {
+		return c, fmt.Errorf("SOCKS5 UDP requires the plaintext SOCKS5 listener")
+	}
+	if udp {
+		c.UDPBind, err = netip.ParseAddr(value("EDGE_PROXY_SOCKS5_UDP_BIND", "127.0.0.1"))
+		if err != nil || c.UDPBind.Zone() != "" || c.UDPBind.Is4In6() {
+			return c, fmt.Errorf("invalid SOCKS5 UDP bind address")
+		}
+		c.UDPAdvertise, err = netip.ParseAddr(get("EDGE_PROXY_SOCKS5_UDP_ADVERTISE"))
+		if err != nil || c.UDPAdvertise.IsUnspecified() || c.UDPAdvertise.Zone() != "" || c.UDPAdvertise.Is4In6() ||
+			c.UDPAdvertise.IsMulticast() || c.UDPAdvertise.Is4() != c.UDPBind.Is4() {
+			return c, fmt.Errorf("invalid SOCKS5 UDP advertised address")
+		}
+		first, last, _ := strings.Cut(value("EDGE_PROXY_SOCKS5_UDP_PORTS", "41000-41063"), "-")
+		low, lowErr := strconv.ParseUint(first, 10, 16)
+		high, highErr := strconv.ParseUint(last, 10, 16)
+		if lowErr != nil || highErr != nil || low < 1024 || high < low || high-low >= 128 {
+			return c, fmt.Errorf("SOCKS5 UDP requires a range of up to 128 unprivileged ports")
+		}
+		c.UDPFirst, c.UDPLast = uint16(low), uint16(high)
+	}
+	for literal := range strings.SplitSeq(get("EDGE_PROXY_ALLOWED_LITERAL_IPS"), ",") {
+		if literal = strings.TrimSpace(literal); literal == "" {
+			continue
+		}
+		ip, err := netip.ParseAddr(literal)
+		if err != nil || ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+			return c, fmt.Errorf("invalid numeric destination in EDGE_PROXY_ALLOWED_LITERAL_IPS")
+		}
+		ip = ip.Unmap()
+		c.LiteralNetworks = append(c.LiteralNetworks, netip.PrefixFrom(ip, ip.BitLen()))
 	}
 
 	if c.NodeID == "" || c.Region == "" || c.DNSAddress == "" {

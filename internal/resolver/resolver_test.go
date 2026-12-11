@@ -51,3 +51,24 @@ func TestMixedDNSDenied(t *testing.T) {
 		t.Fatal("unexpected connection")
 	}
 }
+
+func TestLiteralAllowlistStillDeniesInfrastructure(t *testing.T) {
+	engine, err := policy.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Dialer{
+		Policy: func() *policy.Engine { return engine },
+		Resolver: lookupFunc(func(context.Context, string, func(string) bool) ([]netip.Addr, error) {
+			t.Fatal("literal must not resolve DNS")
+			return nil, nil
+		}),
+		Timeout:         time.Second,
+		LiteralNetworks: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")},
+	}
+	for _, raw := range []string{"127.0.0.1:80", "169.254.169.254:80", "[::1]:80", "[fc00::1]:80", "[::ffff:10.0.0.1]:80"} {
+		if _, err := d.DialUDP(t.Context(), raw); err == nil {
+			t.Errorf("accepted protected destination %s", raw)
+		}
+	}
+}

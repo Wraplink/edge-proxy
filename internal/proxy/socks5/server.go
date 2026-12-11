@@ -3,6 +3,7 @@ package socks5
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"github.com/Wraplink/edge-proxy/internal/accounting"
 	"github.com/Wraplink/edge-proxy/internal/auth"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -22,6 +24,7 @@ type Server struct {
 	Authenticate     func(context.Context, string, string) bool
 	Dial             func(context.Context, string) (net.Conn, error)
 	HandshakeTimeout time.Duration
+	UDP              *UDPRelay
 }
 
 func reply(c net.Conn, code byte) error {
@@ -99,31 +102,26 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 	if _, err := io.ReadFull(c, h[:]); err != nil || h[0] != 5 || h[2] != 0 {
 		return
 	}
-	if h[1] != 1 {
+	command := h[1]
+	if command != 1 && (command != 3 || s.UDP == nil || s.Accounting == nil) {
 		reply(c, 7)
 		return
 	}
-	// Domain addresses only: IP literals cannot reliably enforce domain policies.
-	if h[3] != 3 {
+	host, port, err := readAddress(c, h[3])
+	if err != nil {
 		reply(c, 8)
 		return
 	}
-	if _, err := io.ReadFull(c, h[:1]); err != nil || h[0] == 0 {
+	if command == 3 {
+		cancel()
+		s.UDP.associate(ctx, c, host, port, useIP, accounting.NewDatagramWindow(*s.Accounting, ticket))
 		return
 	}
-	host := make([]byte, int(h[0]))
-	if _, err := io.ReadFull(c, host); err != nil {
-		return
-	}
-	if _, err := io.ReadFull(c, h[:2]); err != nil {
-		return
-	}
-	port := binary.BigEndian.Uint16(h[:2])
 	if port == 0 {
 		reply(c, 1)
 		return
 	}
-	upstream, err := s.Dial(handshake, net.JoinHostPort(string(host), strconv.Itoa(int(port))))
+	upstream, err := s.Dial(handshake, net.JoinHostPort(host, strconv.Itoa(int(port))))
 	if err != nil {
 		reply(c, 1)
 		return
@@ -144,6 +142,39 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 	} else if ready() == nil {
 		relay(c, upstream)
 	}
+}
+
+func readAddress(reader io.Reader, kind byte) (string, uint16, error) {
+	var size int
+	switch kind {
+	case 1:
+		size = 4
+	case 4:
+		size = 16
+	case 3:
+		var length [1]byte
+		if _, err := io.ReadFull(reader, length[:]); err != nil {
+			return "", 0, err
+		}
+		size = int(length[0])
+	default:
+		return "", 0, errors.New("unsupported SOCKS address")
+	}
+	if size == 0 {
+		return "", 0, errors.New("empty SOCKS address")
+	}
+	var raw [257]byte
+	if _, err := io.ReadFull(reader, raw[:size+2]); err != nil {
+		return "", 0, err
+	}
+	host := string(raw[:size])
+	if kind != 3 {
+		ip, _ := netip.AddrFromSlice(raw[:size])
+		host = ip.Unmap().String()
+	} else if strings.ContainsAny(host, ":[]") {
+		return "", 0, errors.New("invalid SOCKS domain")
+	}
+	return host, binary.BigEndian.Uint16(raw[size : size+2]), nil
 }
 
 func (s Server) password(ctx context.Context, c net.Conn) (auth.Grant, bool) {

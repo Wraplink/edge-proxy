@@ -16,11 +16,12 @@ jobs:
       - run: go vet ./...
       - run: go test -race -cover ./...
       - run: sudo bash scripts/test-certbot-hook.sh
+      - run: bash scripts/test-deploy-overlays.sh
       - run: docker build --tag wraplink-edge-proxy:ci .
       - name: Validate standalone deployment
         run: |
           cp .env.example .env
           docker compose config --quiet
-          docker compose -f compose.yml -f compose.socks5.yml -f compose.http.yml config --quiet
+          EDGE_PROXY_SOCKS5_UDP_ADVERTISE=127.0.0.1 docker compose -f compose.yml -f compose.socks5.yml -f compose.socks5-udp.yml -f compose.http.yml config --quiet
           for script in scripts/*.sh; do bash -n "$script" || exit; done
           docker compose build

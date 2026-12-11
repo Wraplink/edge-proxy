@@ -22,6 +22,7 @@ type Dialer struct {
 	Timeout         time.Duration
 	BlockedHosts    []string
 	BlockedNetworks []netip.Prefix
+	LiteralNetworks []netip.Prefix
 }
 
 var denied = []netip.Prefix{
@@ -53,6 +54,14 @@ func Public(ip netip.Addr) bool {
 // DialContext resolves once and dials only validated numeric addresses,
 // avoiding a second DNS lookup between validation and connection.
 func (d Dialer) DialContext(ctx context.Context, address string) (net.Conn, error) {
+	return d.dial(ctx, "tcp", address)
+}
+
+func (d Dialer) DialUDP(ctx context.Context, address string) (net.Conn, error) {
+	return d.dial(ctx, "udp", address)
+}
+
+func (d Dialer) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
@@ -67,30 +76,40 @@ func (d Dialer) DialContext(ctx context.Context, address string) (net.Conn, erro
 	ctx, cancel := context.WithTimeout(ctx, d.Timeout)
 	defer cancel()
 	engine := d.Policy()
-	name, err := policy.Normalize(host)
-	if err != nil || slices.Contains(d.BlockedHosts, name) {
-		return nil, errors.New("destination denied")
-	}
-	rule, err := engine.Evaluate(name)
-	if err != nil || rule.Action == policy.Rejected {
-		return nil, errors.New("destination denied")
-	}
 	var ips []netip.Addr
-	if rule.Action == policy.SpecificIP {
-		ip, err := netip.ParseAddr(rule.IP)
-		if err != nil {
-			return nil, err
+	if literal, err := netip.ParseAddr(host); err == nil {
+		if engine == nil || !slices.ContainsFunc(d.LiteralNetworks, func(prefix netip.Prefix) bool {
+			return prefix.Contains(literal.Unmap())
+		}) {
+			return nil, errors.New("numeric destination is outside the configured allowlist")
 		}
-		ips = []netip.Addr{ip}
+		ips = []netip.Addr{literal}
 	} else {
-		ips, err = d.Resolver.Lookup(ctx, name, func(alias string) bool {
-			rule, err := engine.Evaluate(alias)
-			return err == nil && rule.Action != policy.Rejected && !slices.Contains(d.BlockedHosts, alias)
-		})
-		if err != nil {
-			return nil, err
+		name, err := policy.Normalize(host)
+		if err != nil || slices.Contains(d.BlockedHosts, name) {
+			return nil, errors.New("destination denied")
+		}
+		rule, err := engine.Evaluate(name)
+		if err != nil || rule.Action == policy.Rejected {
+			return nil, errors.New("destination denied")
+		}
+		if rule.Action == policy.SpecificIP {
+			ip, err := netip.ParseAddr(rule.IP)
+			if err != nil {
+				return nil, err
+			}
+			ips = []netip.Addr{ip}
+		} else {
+			ips, err = d.Resolver.Lookup(ctx, name, func(alias string) bool {
+				rule, err := engine.Evaluate(alias)
+				return err == nil && rule.Action != policy.Rejected && !slices.Contains(d.BlockedHosts, alias)
+			})
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
+
 	if len(ips) == 0 {
 		return nil, errors.New("no destination addresses")
 	}
@@ -102,7 +121,7 @@ func (d Dialer) DialContext(ctx context.Context, address string) (net.Conn, erro
 	var last error
 	nd := net.Dialer{}
 	for _, ip := range ips {
-		conn, err := nd.DialContext(ctx, "tcp", net.JoinHostPort(ip.Unmap().String(), strconv.Itoa(n)))
+		conn, err := nd.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), strconv.Itoa(n)))
 		if err == nil {
 			return conn, nil
 		}

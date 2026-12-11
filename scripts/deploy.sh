@@ -28,6 +28,10 @@ enabled() {
   grep -qx "${key}=true" <<< "$running_env"
 }
 if enabled EDGE_PROXY_SOCKS5_ENABLED; then compose+=(-f compose.socks5.yml); fi
+if enabled EDGE_PROXY_SOCKS5_UDP_ENABLED; then
+  enabled EDGE_PROXY_SOCKS5_ENABLED || { echo "SOCKS5 UDP requires EDGE_PROXY_SOCKS5_ENABLED=true" >&2; exit 2; }
+  compose+=(-f compose.socks5-udp.yml)
+fi
 if [[ "$http" == true ]] || enabled EDGE_PROXY_HTTP_ENABLED; then compose+=(-f compose.http.yml); fi
 unset compose_env running_env
 "${compose[@]}" config --quiet
