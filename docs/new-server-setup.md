@@ -11,7 +11,7 @@ docker compose -f compose.yml -f compose.prod.yml exec postgres psql -U wraplink
 openssl rand -hex 32
 ```
 
-Require compatible Backend and migrations through 126, dirty=false. Follow the [release gate](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md) before production admission. Add to the central private .env, preserving existing node tokens:
+Require compatible Backend and migrations through at least 129, dirty=false. Follow the [release gate](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md) before production admission. Add to the central private .env, preserving existing node tokens:
 
 ```dotenv
 WRAPLINK_PROXY_ENABLED=true
@@ -197,7 +197,7 @@ If registration fails, check Backend flags, node token, control key, HTTPS allow
 
 ## Upgrade proxy-eu-01 to credential-free HTTP
 
-Deploy Backend with migration 126 first, retaining the existing node tokens. Confirm the migration is clean and the API's Backend Proxy feature is enabled. Deploy the updated dashboard after Backend. Set `public-ipv4: 185.194.191.11` and `http-port: 8080` for `proxy-eu-01` under `network.proxy-nodes` or configure both in Admin Network. Keep `proxy-eu-01.wraplink.ir` for TLS clients. The advertised port must match the listener's registered port.
+Apply Backend migrations through at least 129 and deploy Backend first, retaining the existing node tokens. Confirm the migration is clean and the API's Backend Proxy feature is enabled. Deploy the updated dashboard after Backend. Set `public-ipv4: 185.194.191.11` and `http-port: 8080` for `proxy-eu-01` under `network.proxy-nodes` or configure both in Admin Network. Keep `proxy-eu-01.wraplink.ir` for TLS clients. The advertised port must match the listener's registered port.
 
 Replace any legacy certificate hook that recreates the container with the [automatic renewal hook](#6-automatic-certificate-renewal) after upgrading to a release with TLS reload support.
 
@@ -243,4 +243,4 @@ bash scripts/deploy.sh
 docker compose exec edge-proxy /edge-proxy healthcheck ready
 ```
 
-If reverting Backend too, first stop plaintext ingress on every node, wait for the in-flight usage reports and inspect accounting reconciliation, then roll back migration 126. Its down migration revokes IP-only identities and retains their accounting and session history. The standalone edge rollout only recreates the Proxy service. Leave `edge-eu-02` and its deployment untouched.
+If reverting Backend too, first stop plaintext ingress on every node, wait for the in-flight usage reports and inspect accounting reconciliation, then use the central rollback instructions for the deployed schema version. Migration 126’s down migration revokes IP-only identities and retains their accounting and session history. The standalone edge rollout only recreates the Proxy service. Leave `edge-eu-02` and its deployment untouched.
