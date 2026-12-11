@@ -271,6 +271,7 @@ func run() error {
 	limiter := httpconnect.NewRequestLimiter()
 	socks := socks5.Server{AuthorizeIP: authorizeIP, AllowRequest: limiter.Allow, Authenticate: authenticate, Authorize: authorize, Renew: renew, Accounting: usage, Dial: d.DialContext, HandshakeTimeout: c.HandshakeTimeout}
 	plainSOCKSHandler := socks
+	plainSOCKSHandler.DisablePassword = !c.PlainSOCKSCredentials
 	plainSOCKSHandler.UDP = udpRelay
 	connect := httpconnect.Server{AuthorizeIP: authorizeIP, AllowRequest: limiter.Allow, Authenticate: authenticate, Authorize: authorize, Renew: renew, Accounting: usage, Dial: d.DialContext, Context: ctx, HandshakeTimeout: c.HandshakeTimeout}
 	var httpHandlers sync.WaitGroup

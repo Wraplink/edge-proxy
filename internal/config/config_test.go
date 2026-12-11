@@ -18,6 +18,18 @@ func TestPlainSOCKS5Configuration(t *testing.T) {
 	if config, err := load(); err != nil || config.PlainSOCKSListen != "127.0.0.1:1081" {
 		t.Fatalf("wrong plaintext SOCKS5 default: %+v %v", config, err)
 	}
+	if config, err := load(); err != nil || config.PlainSOCKSCredentials || config.UDPFirst != 0 {
+		t.Fatalf("plaintext credentials and UDP must default off: %+v %v", config, err)
+	}
+	env["EDGE_PROXY_SOCKS5_CREDENTIALS_ENABLED"] = "true"
+	if config, err := load(); err != nil || !config.PlainSOCKSCredentials {
+		t.Fatalf("plaintext credential opt-in not honored: %+v %v", config, err)
+	}
+	env["EDGE_PROXY_SOCKS5_CREDENTIALS_ENABLED"] = "invalid"
+	if _, err := load(); err == nil {
+		t.Fatal("accepted invalid plaintext credential setting")
+	}
+	delete(env, "EDGE_PROXY_SOCKS5_CREDENTIALS_ENABLED")
 	env["EDGE_PROXY_SOCKS5_PORT"] = "1080"
 	if _, err := load(); err == nil {
 		t.Fatal("accepted collision with TLS SOCKS5")

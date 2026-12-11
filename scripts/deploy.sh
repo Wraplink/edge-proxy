@@ -17,6 +17,16 @@ running_env=""
 if [[ -n "$existing" ]]; then
   running_env=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$existing")
 fi
+for key in EDGE_PROXY_HTTP_ENABLED EDGE_PROXY_SOCKS5_ENABLED EDGE_PROXY_SOCKS5_UDP_ENABLED; do
+  setting=$(grep "^${key}=" <<< "$compose_env" || true)
+  if [[ -z "$setting" ]]; then
+    setting=$(grep "^${key}=" <<< "$running_env" || true)
+  fi
+  case "$setting" in
+    ""|"$key=true"|"$key=false") ;;
+    *) echo "Invalid $key: expected true or false" >&2; exit 2 ;;
+  esac
+done
 enabled() {
   local key=$1
   if grep -qx "${key}=true" <<< "$compose_env"; then

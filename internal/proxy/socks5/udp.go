@@ -29,10 +29,11 @@ type UDPRelay struct {
 	Bind, Advertise netip.Addr
 	First, Last     uint16
 	Dial            func(context.Context, string) (net.Conn, error)
+	sources         sync.Map
 }
 
 // Probe checks that the advertised service has at least one bindable relay port.
-func (r UDPRelay) Probe() error {
+func (r *UDPRelay) Probe() error {
 	socket, err := r.listen()
 	if err != nil {
 		return err
@@ -40,7 +41,7 @@ func (r UDPRelay) Probe() error {
 	return socket.Close()
 }
 
-func (r UDPRelay) listen() (*net.UDPConn, error) {
+func (r *UDPRelay) listen() (*net.UDPConn, error) {
 	count := int(r.Last) - int(r.First) + 1
 	if count < 1 || r.First == 0 || !r.Bind.IsValid() || !r.Advertise.IsValid() ||
 		r.Advertise.IsUnspecified() || r.Bind.Is4() != r.Advertise.Is4() || r.Dial == nil {
@@ -87,28 +88,21 @@ func parseDatagram(packet []byte) (string, []byte, bool) {
 	return net.JoinHostPort(host, strconv.Itoa(int(port))), packet[len(packet)-reader.Len():], true
 }
 
-func (r UDPRelay) associate(ctx context.Context, control net.Conn, host string, port uint16, allowWildcard bool, window *accounting.Window) {
+func (r *UDPRelay) associate(ctx context.Context, control net.Conn, host string, port uint16, window *accounting.Window) {
 	peer, err := auth.PeerIP(control.RemoteAddr().String())
 	requested, ipErr := netip.ParseAddr(host)
-	var fixedDestination string
-	if err != nil {
+	// Require the public UDP source port on the authenticated TCP channel.
+	// An unrelated packet must never claim ownership of a relay.
+	if err != nil || ipErr != nil || port == 0 || (!requested.IsUnspecified() && requested.Unmap() != peer) {
 		_ = reply(control, 2)
 		return
 	}
-	if ipErr != nil || (!requested.IsUnspecified() && requested.Unmap() != peer) {
-		// V2Fly sends its intended remote destination in UDP ASSOCIATE.
-		// Treat it as a destination restriction only for IP-authorized
-		// clients; the UDP source IP still has to match the TCP peer.
-		if !allowWildcard || port == 0 {
-			_ = reply(control, 2)
-			return
-		}
-		fixedDestination = net.JoinHostPort(host, strconv.Itoa(int(port)))
-		port = 0
-	} else if port == 0 && !allowWildcard {
+	source := netip.AddrPortFrom(peer, port)
+	if _, occupied := r.sources.LoadOrStore(source, struct{}{}); occupied {
 		_ = reply(control, 2)
 		return
 	}
+	defer r.sources.Delete(source)
 	socket, err := r.listen()
 	if err != nil {
 		_ = reply(control, 1)
@@ -129,11 +123,11 @@ func (r UDPRelay) associate(ctx context.Context, control net.Conn, host string, 
 			_, _ = io.ReadFull(control, unused[:])
 			socket.Close()
 		}()
-		return r.forward(ctx, socket, peer, port, fixedDestination, window)
+		return r.forward(ctx, socket, source, window)
 	})
 }
 
-func (r UDPRelay) forward(ctx context.Context, socket *net.UDPConn, peer netip.Addr, port uint16, fixedDestination string, window *accounting.Window) error {
+func (r *UDPRelay) forward(ctx context.Context, socket *net.UDPConn, source netip.AddrPort, window *accounting.Window) error {
 	flows := make(map[string]net.Conn)
 	var readers sync.WaitGroup
 	defer func() {
@@ -153,11 +147,11 @@ func (r UDPRelay) forward(ctx context.Context, socket *net.UDPConn, peer netip.A
 		if err != nil {
 			return err
 		}
-		if from.Addr().Unmap() != peer || (port != 0 && port != from.Port()) || n > maxDatagram {
+		if netip.AddrPortFrom(from.Addr().Unmap(), from.Port()) != source || n > maxDatagram {
 			continue
 		}
 		address, payload, valid := parseDatagram(buf[:n])
-		if !valid || (fixedDestination != "" && address != fixedDestination) {
+		if !valid {
 			continue
 		}
 		conn := flows[address]
@@ -170,7 +164,6 @@ func (r UDPRelay) forward(ctx context.Context, socket *net.UDPConn, peer netip.A
 				continue
 			}
 			flows[address] = conn
-			port = from.Port()
 			readers.Go(func() { udpResponses(ctx, window, socket, conn, from) })
 		}
 		deadline = time.Now().Add(udpIdle)
@@ -198,6 +191,7 @@ func udpResponses(ctx context.Context, window *accounting.Window, socket *net.UD
 	for {
 		n, err := upstream.Read(buf)
 		if err != nil {
+			socket.Close()
 			return
 		}
 		if n == 0 || n+len(header) > maxDatagram {

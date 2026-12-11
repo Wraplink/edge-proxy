@@ -25,6 +25,16 @@ type Rule struct {
 type Engine struct {
 	rules    map[string]Rule
 	patterns []Rule
+	blocked  []netip.Prefix
+}
+
+func (e *Engine) BlocksIP(ip netip.Addr) bool {
+	for _, prefix := range e.blocked {
+		if prefix.Contains(ip.Unmap()) {
+			return true
+		}
+	}
+	return false
 }
 
 // Normalize accepts ASCII DNS names (including IDNA A-labels).

@@ -16,6 +16,7 @@ import (
 )
 
 type Server struct {
+	DisablePassword  bool
 	Accounting       *accounting.Client
 	AuthorizeIP      func(context.Context, net.Addr) (auth.Grant, error)
 	AllowRequest     func(netip.Addr) bool
@@ -59,7 +60,7 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 	if _, err := io.ReadFull(c, methods); err != nil {
 		return
 	}
-	hasPassword := slices.Contains(methods, byte(2))
+	hasPassword := !s.DisablePassword && slices.Contains(methods, byte(2))
 	useIP := !hasPassword && s.AuthorizeIP != nil && slices.Contains(methods, byte(0))
 	var grant auth.Grant
 	var ok bool
@@ -114,7 +115,7 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 	}
 	if command == 3 {
 		cancel()
-		s.UDP.associate(ctx, c, host, port, useIP, accounting.NewDatagramWindow(*s.Accounting, ticket))
+		s.UDP.associate(ctx, c, host, port, accounting.NewDatagramWindow(*s.Accounting, ticket))
 		return
 	}
 	if port == 0 {

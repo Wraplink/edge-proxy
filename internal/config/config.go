@@ -16,7 +16,7 @@ type Config struct {
 	MaxConnections                                      int
 	PlainHTTPListen, PlainSOCKSListen                   string
 	PlainSOCKSPort                                      int
-	PlainHTTPCredentials                                bool
+	PlainHTTPCredentials, PlainSOCKSCredentials         bool
 	HTTPPort                                            int
 	IPAuthEnabled                                       bool
 	UDPBind, UDPAdvertise                               netip.Addr
@@ -62,6 +62,10 @@ func Parse(get func(string) string) (Config, error) {
 	c.PlainHTTPCredentials, err = strconv.ParseBool(value("EDGE_PROXY_HTTP_CREDENTIALS_ENABLED", "false"))
 	if err != nil {
 		return c, fmt.Errorf("invalid EDGE_PROXY_HTTP_CREDENTIALS_ENABLED")
+	}
+	c.PlainSOCKSCredentials, err = strconv.ParseBool(value("EDGE_PROXY_SOCKS5_CREDENTIALS_ENABLED", "false"))
+	if err != nil {
+		return c, fmt.Errorf("invalid EDGE_PROXY_SOCKS5_CREDENTIALS_ENABLED")
 	}
 	socksEnabled, err := strconv.ParseBool(value("EDGE_PROXY_SOCKS5_ENABLED", "false"))
 	if err != nil {

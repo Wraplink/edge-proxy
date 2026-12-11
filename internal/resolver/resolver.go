@@ -77,6 +77,7 @@ func (d Dialer) dial(ctx context.Context, network, address string) (net.Conn, er
 	defer cancel()
 	engine := d.Policy()
 	var ips []netip.Addr
+	var names []string
 	if literal, err := netip.ParseAddr(host); err == nil {
 		if engine == nil || !slices.ContainsFunc(d.LiteralNetworks, func(prefix netip.Prefix) bool {
 			return prefix.Contains(literal.Unmap())
@@ -89,6 +90,7 @@ func (d Dialer) dial(ctx context.Context, network, address string) (net.Conn, er
 		if err != nil || slices.Contains(d.BlockedHosts, name) {
 			return nil, errors.New("destination denied")
 		}
+		names = append(names, name)
 		rule, err := engine.Evaluate(name)
 		if err != nil || rule.Action == policy.Rejected {
 			return nil, errors.New("destination denied")
@@ -101,6 +103,7 @@ func (d Dialer) dial(ctx context.Context, network, address string) (net.Conn, er
 			ips = []netip.Addr{ip}
 		} else {
 			ips, err = d.Resolver.Lookup(ctx, name, func(alias string) bool {
+				names = append(names, alias)
 				rule, err := engine.Evaluate(alias)
 				return err == nil && rule.Action != policy.Rejected && !slices.Contains(d.BlockedHosts, alias)
 			})
@@ -114,7 +117,7 @@ func (d Dialer) dial(ctx context.Context, network, address string) (net.Conn, er
 		return nil, errors.New("no destination addresses")
 	}
 	for _, ip := range ips {
-		if !Public(ip) || slices.ContainsFunc(d.BlockedNetworks, func(prefix netip.Prefix) bool { return prefix.Contains(ip.Unmap()) }) {
+		if engine == nil || engine.BlocksIP(ip) || !Public(ip) || slices.ContainsFunc(d.BlockedNetworks, func(prefix netip.Prefix) bool { return prefix.Contains(ip.Unmap()) }) {
 			return nil, errors.New("non-public destination denied")
 		}
 	}
@@ -123,9 +126,72 @@ func (d Dialer) dial(ctx context.Context, network, address string) (net.Conn, er
 	for _, ip := range ips {
 		conn, err := nd.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), strconv.Itoa(n)))
 		if err == nil {
-			return conn, nil
+			valid := func() bool {
+				current := d.Policy()
+				if current == nil || current.BlocksIP(ip) {
+					return false
+				}
+				for _, name := range names {
+					rule, err := current.Evaluate(name)
+					if err != nil || rule.Action == policy.Rejected {
+						return false
+					}
+					if rule.Action == policy.SpecificIP {
+						approved, err := netip.ParseAddr(rule.IP)
+						if err != nil || approved.Unmap() != ip.Unmap() {
+							return false
+						}
+					}
+				}
+				return true
+			}
+			if !valid() {
+				conn.Close()
+				return nil, errors.New("destination policy changed")
+			}
+			return watchPolicy(conn, valid), nil
 		}
 		last = err
 	}
 	return nil, fmt.Errorf("destination unavailable: %w", last)
+}
+
+const policyCheckInterval = time.Second
+
+type policyConn struct {
+	net.Conn
+	stop context.CancelFunc
+}
+
+func (c *policyConn) Close() error {
+	c.stop()
+	return c.Conn.Close()
+}
+
+func (c *policyConn) CloseWrite() error {
+	if writer, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return writer.CloseWrite()
+	}
+	return c.Close()
+}
+
+func watchPolicy(conn net.Conn, allowed func() bool) net.Conn {
+	ctx, stop := context.WithCancel(context.Background())
+	wrapped := &policyConn{Conn: conn, stop: stop}
+	go func() {
+		ticker := time.NewTicker(policyCheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !allowed() {
+					wrapped.Close()
+					return
+				}
+			}
+		}
+	}()
+	return wrapped
 }

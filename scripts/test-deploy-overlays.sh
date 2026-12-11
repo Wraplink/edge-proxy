@@ -36,3 +36,13 @@ grep -q 'compose.socks5.yml' "$FIXTURE_LOG"
 unset FIXTURE_CONTAINER FIXTURE_RUNNING FIXTURE_ENV
 bash "$fixture/scripts/deploy.sh" --http
 grep -q 'compose.http.yml' "$FIXTURE_LOG"
+
+for key in EDGE_PROXY_HTTP_ENABLED EDGE_PROXY_SOCKS5_ENABLED EDGE_PROXY_SOCKS5_UDP_ENABLED; do
+  rm -f "$FIXTURE_LOG"
+  if FIXTURE_ENV="$key=invalid" bash "$fixture/scripts/deploy.sh" --http 2>"$fixture/error"; then
+    echo "Expected invalid $key to fail" >&2
+    exit 1
+  fi
+  grep -q "Invalid $key" "$fixture/error"
+  test ! -e "$FIXTURE_LOG"
+done
