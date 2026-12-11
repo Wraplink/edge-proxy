@@ -21,6 +21,6 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config --quiet
-          docker compose -f compose.yml -f compose.http.yml config --quiet
+          docker compose -f compose.yml -f compose.socks5.yml -f compose.http.yml config --quiet
           for script in scripts/*.sh; do bash -n "$script" || exit; done
           docker compose build

@@ -13,7 +13,9 @@ type Config struct {
 	NodeID, Region, SOCKSListen, HTTPListen, DNSAddress string
 	DialTimeout, HandshakeTimeout                       time.Duration
 	MaxConnections                                      int
-	PlainHTTPListen                                     string
+	PlainHTTPListen, PlainSOCKSListen                   string
+	PlainSOCKSPort                                      int
+	PlainHTTPCredentials                                bool
 	HTTPPort                                            int
 	IPAuthEnabled                                       bool
 }
@@ -50,6 +52,30 @@ func Parse(get func(string) string) (Config, error) {
 		}
 		if _, port, err := net.SplitHostPort(c.PlainHTTPListen); err != nil || port != strconv.Itoa(c.HTTPPort) {
 			return c, fmt.Errorf("plaintext listen address must use EDGE_PROXY_HTTP_PORT")
+		}
+	}
+
+	c.PlainHTTPCredentials, err = strconv.ParseBool(value("EDGE_PROXY_HTTP_CREDENTIALS_ENABLED", "false"))
+	if err != nil {
+		return c, fmt.Errorf("invalid EDGE_PROXY_HTTP_CREDENTIALS_ENABLED")
+	}
+	socksEnabled, err := strconv.ParseBool(value("EDGE_PROXY_SOCKS5_ENABLED", "false"))
+	if err != nil {
+		return c, fmt.Errorf("invalid EDGE_PROXY_SOCKS5_ENABLED")
+	}
+	if socksEnabled {
+		c.PlainSOCKSPort, err = strconv.Atoi(value("EDGE_PROXY_SOCKS5_PORT", "1081"))
+		if err != nil || c.PlainSOCKSPort < 1 || c.PlainSOCKSPort > 65535 {
+			return c, fmt.Errorf("invalid EDGE_PROXY_SOCKS5_PORT")
+		}
+		c.PlainSOCKSListen = value("EDGE_PROXY_SOCKS5_LISTEN", net.JoinHostPort("127.0.0.1", strconv.Itoa(c.PlainSOCKSPort)))
+		if _, port, err := net.SplitHostPort(c.PlainSOCKSListen); err != nil || port != strconv.Itoa(c.PlainSOCKSPort) {
+			return c, fmt.Errorf("plaintext SOCKS5 listen address must use EDGE_PROXY_SOCKS5_PORT")
+		}
+		for _, address := range []string{c.SOCKSListen, c.HTTPListen, c.PlainHTTPListen, get("EDGE_PROXY_HEALTH_LISTEN")} {
+			if _, port, _ := net.SplitHostPort(address); port == strconv.Itoa(c.PlainSOCKSPort) {
+				return c, fmt.Errorf("plaintext SOCKS5 port conflicts with another listener")
+			}
 		}
 	}
 

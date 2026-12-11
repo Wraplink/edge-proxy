@@ -112,10 +112,13 @@ type SessionReport struct {
 	Closed                             bool
 }
 
-func (c Client) RegisterNode(ctx context.Context, region string, capacity, httpPort int) error {
+func (c Client) RegisterNode(ctx context.Context, region string, capacity, httpPort, plainSOCKSPort int) error {
 	input := map[string]any{"region": region, "capacity": capacity}
 	if httpPort != 0 {
 		input["http_port"] = httpPort
+	}
+	if plainSOCKSPort > 0 {
+		input["socks5_port"] = plainSOCKSPort
 	}
 	return c.call(ctx, "nodes/register", input, 204, nil)
 }

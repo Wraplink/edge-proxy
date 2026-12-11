@@ -54,8 +54,7 @@ func (s Server) forward(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return
 	}
 	controller := http.NewResponseController(w)
-	deadline := time.Now().Add(2 * time.Minute)
-	if controller.SetReadDeadline(time.Now().Add(20*time.Second)) != nil || controller.SetWriteDeadline(deadline) != nil || upstream.SetDeadline(deadline) != nil {
+	if controller.SetReadDeadline(time.Now().Add(20*time.Second)) != nil {
 		return
 	}
 	ticket := auth.NewTicket(grant)
@@ -63,8 +62,6 @@ func (s Server) forward(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return ticket.Renew(ctx, s.Renew)
 	})
 	defer cancel()
-	lifetime, stop := context.WithTimeout(lifetime, 2*time.Minute)
-	defer stop()
 	window := accounting.NewWindow(*s.Accounting, ticket)
 	hijacked := false
 	err = accounting.Run(lifetime, window, peerAddress(r.RemoteAddr), func() { upstream.Close() }, func(ctx context.Context) error {
@@ -72,12 +69,15 @@ func (s Server) forward(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		out.RequestURI = ""
 		out.Close = true
 		out.Trailer = nil
+		if out.Body != nil && out.Body != http.NoBody {
+			out.Body = &idleBody{ReadCloser: out.Body, deadline: controller.SetReadDeadline}
+		}
 		stripHopHeaders(out.Header)
 		// Request.Write emits origin-form and one canonical Host header.
 		if err := out.Write(window.Writer(ctx, upstream, true)); err != nil {
 			return err
 		}
-		headers := &io.LimitedReader{R: upstream, N: 64 * 1024}
+		headers := &io.LimitedReader{R: idleBody{ReadCloser: upstream, deadline: upstream.SetReadDeadline}, N: 64 * 1024}
 		reader := bufio.NewReader(headers)
 		var response *http.Response
 		for i := 0; i < 8; i++ {
@@ -98,6 +98,10 @@ func (s Server) forward(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		stripHopHeaders(response.Header)
 		response.Trailer = nil
 		response.Close = true
+		if r.ProtoMajor == 1 && r.ProtoMinor == 0 {
+			response.Proto, response.ProtoMajor, response.ProtoMinor = "HTTP/1.0", 1, 0
+			response.TransferEncoding = nil
+		}
 		client, _, err := controller.Hijack()
 		if err != nil {
 			return err
@@ -117,3 +121,15 @@ type peerAddress string
 
 func (p peerAddress) Network() string { return "tcp" }
 func (p peerAddress) String() string  { return string(p) }
+
+type idleBody struct {
+	io.ReadCloser
+	deadline func(time.Time) error
+}
+
+func (b idleBody) Read(p []byte) (int, error) {
+	if err := b.deadline(time.Now().Add(20 * time.Second)); err != nil {
+		return 0, err
+	}
+	return b.ReadCloser.Read(p)
+}

@@ -100,8 +100,8 @@ func run() error {
 			log.Printf("accounting recovery: %v", err)
 		}
 	} else {
-		if c.IPAuthEnabled {
-			return errors.New("IP authorization requires a production backend")
+		if c.IPAuthEnabled || c.PlainSOCKSListen != "" {
+			return errors.New("IP authorization and plaintext SOCKS5 require a production backend")
 		}
 		// Static credentials are development-only; never bind them publicly.
 		for _, a := range []string{c.SOCKSListen, c.HTTPListen} {
@@ -200,9 +200,17 @@ func run() error {
 		}
 		defer plain.Close()
 	}
+	var plainSOCKS net.Listener
+	if c.PlainSOCKSListen != "" {
+		plainSOCKS, err = net.Listen("tcp", c.PlainSOCKSListen)
+		if err != nil {
+			return err
+		}
+		defer plainSOCKS.Close()
+	}
 	var lastRegistration atomic.Int64
 	if usage != nil {
-		if err := usage.RegisterNode(ctx, c.Region, c.MaxConnections, c.HTTPPort); err != nil {
+		if err := usage.RegisterNode(ctx, c.Region, c.MaxConnections, c.HTTPPort, c.PlainSOCKSPort); err != nil {
 			return fmt.Errorf("proxy registration: %w", err)
 		}
 		lastRegistration.Store(time.Now().Unix())
@@ -234,7 +242,7 @@ func run() error {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					if err := usage.RegisterNode(ctx, c.Region, c.MaxConnections, c.HTTPPort); err != nil {
+					if err := usage.RegisterNode(ctx, c.Region, c.MaxConnections, c.HTTPPort, c.PlainSOCKSPort); err != nil {
 						log.Printf("proxy heartbeat failed: %v", err)
 					} else {
 						lastRegistration.Store(time.Now().Unix())
@@ -278,14 +286,18 @@ func run() error {
 	if plain != nil {
 		spec := connect
 		spec.Plaintext = true
+		spec.AllowPlaintextCredentials = c.PlainHTTPCredentials
 		plainServer = newHTTPServer(spec)
+		listenerCount++
+	}
+	if plainSOCKS != nil {
 		listenerCount++
 	}
 	errs := make(chan error, listenerCount)
 	var wg sync.WaitGroup
-	go func() {
+	serveSOCKS := func(listener net.Listener) {
 		for {
-			conn, err := sl.Accept()
+			conn, err := listener.Accept()
 			if err != nil {
 				errs <- err
 				return
@@ -293,7 +305,11 @@ func run() error {
 			wg.Add(1)
 			go func() { defer wg.Done(); socks.Handle(ctx, conn) }()
 		}
-	}()
+	}
+	go serveSOCKS(sl)
+	if plainSOCKS != nil {
+		go serveSOCKS(limitedListener{plainSOCKS, slots})
+	}
 	go func() { errs <- hs.Serve(hl) }()
 	if plainServer != nil {
 		go func() { errs <- plainServer.Serve(limitedListener{plain, slots}) }()
@@ -304,6 +320,9 @@ func run() error {
 		httpGate.Unlock()
 		hs.Close()
 		hl.Close()
+		if plainSOCKS != nil {
+			plainSOCKS.Close()
+		}
 		if plainServer != nil {
 			plainServer.Close()
 			plain.Close()
