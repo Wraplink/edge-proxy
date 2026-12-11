@@ -27,6 +27,7 @@ import (
 	"github.com/Wraplink/edge-proxy/internal/proxy/httpconnect"
 	"github.com/Wraplink/edge-proxy/internal/proxy/socks5"
 	"github.com/Wraplink/edge-proxy/internal/resolver"
+	"github.com/Wraplink/edge-proxy/internal/tlsreload"
 )
 
 type limitedListener struct {
@@ -72,17 +73,18 @@ func run() error {
 	var renew func(context.Context, string, string) (auth.Grant, error)
 	var usage *accounting.Client
 	var tlsConfig *tls.Config
+	var certificates *tlsreload.Store
 	if production {
 		base := strings.TrimRight(os.Getenv("EDGE_PROXY_BACKEND_URL"), "/")
 		token := os.Getenv("EDGE_PROXY_AUTH_TOKEN")
 		if !strings.HasPrefix(base, "https://") || len(token) < 32 || os.Getenv("EDGE_PROXY_NETWORK_CONTROL_KEY") == "" {
 			return errors.New("production backend credentials required")
 		}
-		cert, err := tls.LoadX509KeyPair(os.Getenv("EDGE_PROXY_TLS_CERT_FILE"), os.Getenv("EDGE_PROXY_TLS_KEY_FILE"))
+		certificates, err = tlsreload.Open(os.Getenv("EDGE_PROXY_TLS_BUNDLE_FILE"), os.Getenv("EDGE_PROXY_TLS_CERT_FILE"), os.Getenv("EDGE_PROXY_TLS_KEY_FILE"), os.Getenv("EDGE_PROXY_TLS_SERVER_NAME"))
 		if err != nil {
 			return err
 		}
-		tlsConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
+		tlsConfig = &tls.Config{GetCertificate: certificates.GetCertificate, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
 		backend := auth.Backend{URL: base + "/api/v1/internal/network/proxy/authenticate", NodeID: c.NodeID, Token: token}
 		authorize = backend.Validate
 		renew = backend.Renew
@@ -117,6 +119,9 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if certificates != nil {
+		go certificates.Run(ctx)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var current func() *policy.Engine
@@ -324,8 +329,16 @@ func run() error {
 				http.NotFound(w, r)
 			case r.URL.Path == "/health/live":
 				w.WriteHeader(http.StatusNoContent)
+			case r.URL.Path == "/health/tls" && certificates != nil:
+				expiry := certificates.ExpiresAt()
+				w.Header().Set("X-Proxy-TLS-Expires-At", expiry.UTC().Format(time.RFC3339))
+				if time.Until(expiry) <= tlsreload.WarnBefore {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
 			case r.URL.Path == "/health/ready":
-				if ctx.Err() != nil || current() == nil || (production && time.Since(time.Unix(lastRegistration.Load(), 0)) > 45*time.Second) {
+				if ctx.Err() != nil || current() == nil || (certificates != nil && time.Until(certificates.ExpiresAt()) <= 0) || (production && time.Since(time.Unix(lastRegistration.Load(), 0)) > 45*time.Second) {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}
@@ -361,8 +374,10 @@ func main() {
 		case len(os.Args) == 2:
 		case len(os.Args) == 3 && os.Args[2] == "ready":
 			path = "/health/ready"
+		case len(os.Args) == 3 && os.Args[2] == "tls":
+			path = "/health/tls"
 		default:
-			log.Fatal("usage: edge-proxy healthcheck [ready]")
+			log.Fatal("usage: edge-proxy healthcheck [ready|tls]")
 		}
 		client := http.Client{Timeout: 2 * time.Second}
 		resp, err := client.Get("http://" + os.Getenv("EDGE_PROXY_HEALTH_LISTEN") + path)
@@ -371,7 +386,7 @@ func main() {
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusNoContent {
-			log.Fatal("proxy is unhealthy")
+			log.Fatalf("proxy health check failed: status=%d tls_expires_at=%s", resp.StatusCode, resp.Header.Get("X-Proxy-TLS-Expires-At"))
 		}
 		return
 	}

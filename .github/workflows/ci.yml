@@ -15,11 +15,12 @@ jobs:
           cache: false
       - run: go vet ./...
       - run: go test -race -cover ./...
+      - run: sudo bash scripts/test-certbot-hook.sh
       - run: docker build --tag wraplink-edge-proxy:ci .
       - name: Validate standalone deployment
         run: |
           cp .env.example .env
           docker compose config --quiet
           docker compose -f compose.yml -f compose.http.yml config --quiet
-          bash -n scripts/deploy.sh scripts/setup-tls.sh
+          for script in scripts/*.sh; do bash -n "$script" || exit; done
           docker compose build

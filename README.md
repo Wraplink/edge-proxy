@@ -47,12 +47,10 @@ Create a DNS-only Cloudflare A record for the proxy hostname pointing to the ser
 Copy the issued full chain and private key to the dedicated mount directory (replace source paths):
 
 ```sh
-sudo install -d -m 0750 -o root -g 10001 /etc/wraplink/proxy-tls
-sudo install -m 0640 -o root -g 10001 /path/to/fullchain.pem /etc/wraplink/proxy-tls/fullchain.pem
-sudo install -m 0640 -o root -g 10001 /path/to/privkey.pem /etc/wraplink/proxy-tls/privkey.pem
+sudo bash scripts/setup-tls.sh /path/to/certificate-directory /etc/wraplink/proxy-tls proxy-fra-01.example.com
 ```
 
-Automate these copies and a controlled container recreation after certificate renewal. Permit inbound TCP 1080 and 8443 only when ready for admission; restrict SSH to management sources. Keep the health endpoint internal. Permit outbound HTTPS to Backend, DNS to the chosen trusted origin resolver, and TCP to public destinations. Block private, link-local and infrastructure destinations; enforce restrictions on Docker forwarding as well as host traffic. Do not point the proxy resolver at a DNS hijacking listener.
+Permit inbound TCP 1080 and 8443 only when ready for admission; restrict SSH to management sources. Keep the health endpoint internal. Permit outbound HTTPS to Backend, DNS to the chosen trusted origin resolver, and TCP to public destinations. Block private, link-local and infrastructure destinations; enforce restrictions on Docker forwarding as well as host traffic. Do not point the proxy resolver at a DNS hijacking listener.
 
 ### 4. Configure the node
 
@@ -77,7 +75,7 @@ EDGE_PROXY_HANDSHAKE_TIMEOUT=10s
 
 The backend URL is the HTTPS base URL, not an authentication endpoint. Replace the documentation-only resolver IP with a reachable trusted origin resolver. Never commit secrets.
 
-Set the remaining Compose variables in the same `.env`: unique `COMPOSE_PROJECT_NAME`, `EDGE_PROXY_TLS_DIR`, `EDGE_PROXY_BIND_IP`, ports and resource limits. The default bind address is loopback for safe staging; change it to the actual ingress IP only after configuring firewall restrictions. Keep the project name and accounting volume stable. For certificate renewal, use a root-owned Certbot deploy hook restricted to this lineage: run `bash /opt/edge-proxy/scripts/setup-tls.sh "$RENEWED_LINEAGE" /etc/wraplink/proxy-tls` then `cd /opt/edge-proxy && docker compose up -d --force-recreate --no-deps edge-proxy`. Adjust paths to your installation. Never run a root hook from an untrusted writable checkout.
+Set the remaining Compose variables in the same `.env`: unique `COMPOSE_PROJECT_NAME`, `EDGE_PROXY_TLS_DIR`, `EDGE_PROXY_BIND_IP`, ports and resource limits. The default bind address is loopback for safe staging; change it to the actual ingress IP only after configuring firewall restrictions. Keep the project name and accounting volume stable. For renewal, use the [Certbot installer or externally managed certificate procedure](docs/new-server-setup.md#6-automatic-certificate-renewal). Edge Proxy reloads validated certificates for new TLS handshakes while established connections stay open.
 
 ### 5. Start and verify
 

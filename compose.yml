@@ -12,6 +12,7 @@ services:
       EDGE_PROXY_HTTP_LISTEN: 0.0.0.0:8443
       EDGE_PROXY_HEALTH_LISTEN: 127.0.0.1:8090
       EDGE_PROXY_USAGE_SPOOL_DIR: /var/lib/wraplink
+      EDGE_PROXY_TLS_BUNDLE_FILE: /run/proxy-tls/tls.pem
       EDGE_PROXY_TLS_CERT_FILE: /run/proxy-tls/fullchain.pem
       EDGE_PROXY_TLS_KEY_FILE: /run/proxy-tls/privkey.pem
     ports:
