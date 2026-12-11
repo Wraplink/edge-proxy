@@ -20,5 +20,6 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config --quiet
+          docker compose -f compose.yml -f compose.http.yml config --quiet
           bash -n scripts/deploy.sh scripts/setup-tls.sh
           docker compose build

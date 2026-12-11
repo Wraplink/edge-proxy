@@ -8,12 +8,16 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 )
 
 type Server struct {
 	Accounting       *accounting.Client
+	AuthorizeIP      func(context.Context, net.Addr) (auth.Grant, error)
+	Plaintext        bool
+	AllowRequest     func(netip.Addr) bool
 	Authorize        func(context.Context, string, string) (auth.Grant, error)
 	Renew            func(context.Context, string, string) (auth.Grant, error)
 	Authenticate     func(context.Context, string, string) bool
@@ -23,18 +27,28 @@ type Server struct {
 }
 
 func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if (s.Authenticate == nil && s.Authorize == nil) || (s.Authorize != nil && s.Renew == nil) || s.Dial == nil || s.Context == nil || s.HandshakeTimeout <= 0 {
+	if (s.Authenticate == nil && s.Authorize == nil && s.AuthorizeIP == nil) || ((s.Authorize != nil || s.AuthorizeIP != nil) && s.Renew == nil) || (s.Plaintext && (s.AuthorizeIP == nil || s.Accounting == nil)) || s.Dial == nil || s.Context == nil || s.HandshakeTimeout <= 0 {
 		http.Error(w, "Unavailable", 503)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.HandshakeTimeout)
 	defer cancel()
+	peer, peerErr := auth.PeerIP(r.RemoteAddr)
+	if s.AllowRequest != nil && (peerErr != nil || !s.AllowRequest(peer)) {
+		w.Header().Set("Connection", "close")
+		http.Error(w, "Too many proxy requests", http.StatusTooManyRequests)
+		return
+	}
+	credentials := r.Header.Values("Proxy-Authorization")
 	scheme, encoded, ok := strings.Cut(r.Header.Get("Proxy-Authorization"), " ")
 	raw, err := base64.StdEncoding.DecodeString(encoded)
 	user, pass, valid := strings.Cut(string(raw), ":")
 	var grant auth.Grant
 	authenticated := false
-	if ok && strings.EqualFold(scheme, "Basic") && err == nil && valid {
+	if len(credentials) == 0 && s.AuthorizeIP != nil && peerErr == nil {
+		grant, err = s.AuthorizeIP(ctx, net.TCPAddrFromAddrPort(netip.AddrPortFrom(peer, 0)))
+		authenticated = err == nil && grant.Allowed && grant.ExpiresAt.After(time.Now())
+	} else if !s.Plaintext && len(credentials) == 1 && ok && strings.EqualFold(scheme, "Basic") && err == nil && valid {
 		if s.Authorize != nil {
 			grant, err = s.Authorize(ctx, user, pass)
 			authenticated = err == nil && grant.Allowed && grant.ExpiresAt.After(time.Now())
@@ -46,11 +60,22 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	clear(raw)
 	user, pass = "", ""
 	if !authenticated {
-		w.Header().Set("Proxy-Authenticate", "Basic realm=\"WrapLink\"")
-		http.Error(w, "Proxy authentication required", 407)
+		w.Header().Set("Connection", "close")
+		if !s.Plaintext {
+			w.Header().Set("Proxy-Authenticate", "Basic realm=\"WrapLink\"")
+		}
+		status := http.StatusProxyAuthRequired
+		if s.Plaintext {
+			status = http.StatusForbidden
+		}
+		http.Error(w, "Proxy authorization required", status)
 		return
 	}
 	if r.Method != http.MethodConnect {
+		if s.Plaintext {
+			s.forward(ctx, w, r, grant)
+			return
+		}
 		http.Error(w, "CONNECT required", 405)
 		return
 	}
@@ -88,21 +113,30 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	stop := context.AfterFunc(lifetime, func() { client.Close(); upstream.Close() })
 	defer stop()
-	if err := client.SetDeadline(time.Now().Add(s.HandshakeTimeout)); err != nil {
-		return
-	}
-	if _, err := rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
-		return
-	}
-	if err := rw.Flush(); err != nil {
-		return
-	}
-	if err := client.SetDeadline(time.Time{}); err != nil {
-		return
+	established := false
+	ready := func() error {
+		if err := client.SetDeadline(time.Now().Add(s.HandshakeTimeout)); err != nil {
+			return err
+		}
+		if _, err := rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+			return err
+		}
+		if err := rw.Flush(); err != nil {
+			return err
+		}
+		established = true
+		return client.SetDeadline(time.Time{})
 	}
 	cancel()
 	if s.Accounting != nil {
-		accounting.Relay(lifetime, accounting.NewWindow(*s.Accounting, ticket), client, upstream, rw.Reader)
+		err := accounting.Relay(lifetime, accounting.NewWindow(*s.Accounting, ticket), client, upstream, rw.Reader, ready)
+		if err != nil && !established {
+			_ = client.SetWriteDeadline(time.Now().Add(time.Second))
+			_, _ = io.WriteString(client, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+		}
+		return
+	}
+	if err := ready(); err != nil {
 		return
 	}
 	done := make(chan struct{}, 2)

@@ -59,7 +59,7 @@ func (b Backend) Sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	blocks, err := DecodeLegacyBlocks(snapshot)
+	blocks, err := DecodeProxyPolicies(snapshot)
 	if err != nil {
 		return err
 	}

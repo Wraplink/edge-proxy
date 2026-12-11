@@ -112,8 +112,12 @@ type SessionReport struct {
 	Closed                             bool
 }
 
-func (c Client) RegisterNode(ctx context.Context, region string, capacity int) error {
-	return c.call(ctx, "nodes/register", map[string]any{"region": region, "capacity": capacity}, 204, nil)
+func (c Client) RegisterNode(ctx context.Context, region string, capacity, httpPort int) error {
+	input := map[string]any{"region": region, "capacity": capacity}
+	if httpPort != 0 {
+		input["http_port"] = httpPort
+	}
+	return c.call(ctx, "nodes/register", input, 204, nil)
 }
 func (c Client) ReportSession(ctx context.Context, r SessionReport) error {
 	return c.call(ctx, "sessions/report", map[string]any{"report": r}, 204, nil)

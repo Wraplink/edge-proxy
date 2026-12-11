@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -34,6 +36,27 @@ func (b Backend) Validate(ctx context.Context, user, password string) (Grant, er
 		return Grant{}, errors.New("missing proxy tunnel ticket")
 	}
 	return grant, err
+}
+
+// ValidateIP uses the TCP peer address observed by this node.
+func (b Backend) ValidateIP(ctx context.Context, address net.Addr) (Grant, error) {
+	ip, err := PeerIP(address.String())
+	if err != nil {
+		return Grant{}, err
+	}
+	grant, err := b.grant(ctx, b.URL, map[string]string{"node_id": b.NodeID, "client_ip": ip.String()})
+	if err == nil && (grant.Ticket == "" || grant.TunnelID == "") {
+		return Grant{}, errors.New("missing proxy tunnel ticket")
+	}
+	return grant, err
+}
+
+func PeerIP(address string) (netip.Addr, error) {
+	peer, err := netip.ParseAddrPort(address)
+	if err != nil || peer.Addr().Zone() != "" {
+		return netip.Addr{}, errors.New("invalid peer address")
+	}
+	return peer.Addr().Unmap(), nil
 }
 
 func (b Backend) Renew(ctx context.Context, tunnel, ticket string) (Grant, error) {

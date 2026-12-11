@@ -23,17 +23,54 @@ func (w writer) Write(p []byte) (int, error) {
 		return w.dst.Write(b)
 	})
 }
-func Relay(ctx context.Context, window *Window, client, upstream net.Conn, clientReader io.Reader) {
+func (w *Window) Writer(ctx context.Context, dst net.Conn, upload bool) io.Writer {
+	return writer{ctx, w, dst, upload}
+}
+
+func Relay(ctx context.Context, window *Window, client, upstream net.Conn, clientReader io.Reader, ready func() error) error {
+	return Run(ctx, window, client.RemoteAddr(), func() { client.Close(); upstream.Close() }, func(ctx context.Context) error {
+		if ready != nil {
+			if err := ready(); err != nil {
+				return err
+			}
+		}
+		done := make(chan struct{}, 2)
+		copyHalf := func(dst net.Conn, src io.Reader, upload bool) {
+			_, err := io.Copy(window.Writer(ctx, dst, upload), src)
+			if err != nil {
+				client.Close()
+				upstream.Close()
+			} else if half, ok := dst.(interface{ CloseWrite() error }); ok {
+				if half.CloseWrite() != nil {
+					client.Close()
+					upstream.Close()
+				}
+			} else {
+				client.Close()
+				upstream.Close()
+			}
+			done <- struct{}{}
+		}
+		go copyHalf(upstream, clientReader, true)
+		go copyHalf(client, upstream, false)
+		<-done
+		<-done
+		return nil
+	})
+}
+
+// Run owns accounting and session reporting for a single forwarding operation.
+func Run(ctx context.Context, window *Window, peer net.Addr, interrupt func(), transfer func(context.Context) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stop := context.AfterFunc(ctx, func() { client.Close(); upstream.Close() })
+	stop := context.AfterFunc(ctx, interrupt)
 	defer stop()
-	finish, err := window.Start(ctx, client.RemoteAddr(), cancel)
+	finish, err := window.Start(ctx, peer, cancel)
 	if err != nil {
 		final, end := context.WithTimeout(context.Background(), 5*time.Second)
 		defer end()
 		_ = window.Close(final)
-		return
+		return err
 	}
 	defer finish()
 	defer func() {
@@ -66,24 +103,7 @@ func Relay(ctx context.Context, window *Window, client, upstream net.Conn, clien
 			}
 		}
 	}()
-	done := make(chan struct{}, 2)
-	copyHalf := func(dst net.Conn, src io.Reader, upload bool) {
-		_, err := io.Copy(writer{ctx, window, dst, upload}, src)
-		if err != nil {
-			cancel()
-		} else if half, ok := dst.(interface{ CloseWrite() error }); ok {
-			if half.CloseWrite() != nil {
-				cancel()
-			}
-		} else {
-			cancel()
-		}
-		done <- struct{}{}
-	}
-	go copyHalf(upstream, clientReader, true)
-	go copyHalf(client, upstream, false)
-	<-done
-	<-done
+	transferErr := transfer(ctx)
 	cancel()
 	<-flushDone
 	for i := 0; i < 3; i++ {
@@ -91,8 +111,9 @@ func Relay(ctx context.Context, window *Window, client, upstream net.Conn, clien
 		err := window.Close(final)
 		end()
 		if err == nil {
-			return
+			return transferErr
 		}
 	}
 	log.Print("proxy usage settlement failed; reservation requires reconciliation")
+	return transferErr
 }

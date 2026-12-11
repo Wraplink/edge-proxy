@@ -119,3 +119,11 @@ Keep the node ID, Compose project name and proxy-accounting volume stable across
 If startup fails, check Backend HTTPS trust and allowlist, node token, control key, resolver reachability, certificate permissions for UID/GID 10001, and accounting volume access. The image is scratch-based; use host tools and the built-in healthcheck rather than expecting a shell inside it.
 
 See [Platform deployment and recovery guide](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md) and [authentication contract](docs/backend-authentication.md).
+
+## Credential-free HTTP proxy
+
+With Backend migration 126 and a registered HTTP-capable node, select **Proxy** and click **Connect** from the console's network. In the console's proxy settings, select **Use** and enter the advertised public IPv4 address and HTTP port (8080 by default). HTTPS destinations use CONNECT through this plaintext listener. TLS SOCKS5 (1080) and HTTPS CONNECT (8443) still accept existing credentials. With IP authorization enabled, they also accept clients that connect without sending credentials.
+
+The source is the direct TCP peer. Every device that shares an authorized public IP can use the authorization, including other subscribers behind the same carrier NAT. WrapLink rejects a second account's claim to a live IP. Leave the feature disabled on networks where sharing that identity is unacceptable. Plain HTTP sessions expose proxied HTTP traffic and CONNECT destination names between the client and the proxy. Use HTTPS destinations for end-to-end TLS. Standard HTTP Proxy forwards supported TCP traffic. UDP and game connections that ignore the system proxy can take their original route. Verify behavior on an actual console before making a compatibility claim.
+
+The optional listener is disabled unless `EDGE_PROXY_HTTP_ENABLED=true` and `EDGE_PROXY_IP_AUTH_ENABLED=true`. `EDGE_PROXY_PLAIN_HTTP_LISTEN` controls the standalone address (loopback by default). `EDGE_PROXY_HTTP_PORT` defaults to 8080. `EDGE_PROXY_HTTP_LISTEN` remains the secure listener setting. Compose enables the plaintext listener with `bash scripts/deploy.sh --http`; add `--image` to pull the configured image. See the [installation and upgrade procedure](docs/new-server-setup.md).

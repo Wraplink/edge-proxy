@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 
@@ -16,13 +17,15 @@ type Lookup interface {
 	Lookup(context.Context, string, func(string) bool) ([]netip.Addr, error)
 }
 type Dialer struct {
-	Policy   func() *policy.Engine
-	Resolver Lookup
-	Timeout  time.Duration
+	Policy          func() *policy.Engine
+	Resolver        Lookup
+	Timeout         time.Duration
+	BlockedHosts    []string
+	BlockedNetworks []netip.Prefix
 }
 
 var denied = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("168.63.129.16/32"), netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
 	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"),
@@ -64,7 +67,11 @@ func (d Dialer) DialContext(ctx context.Context, address string) (net.Conn, erro
 	ctx, cancel := context.WithTimeout(ctx, d.Timeout)
 	defer cancel()
 	engine := d.Policy()
-	rule, err := engine.Evaluate(host)
+	name, err := policy.Normalize(host)
+	if err != nil || slices.Contains(d.BlockedHosts, name) {
+		return nil, errors.New("destination denied")
+	}
+	rule, err := engine.Evaluate(name)
 	if err != nil || rule.Action == policy.Rejected {
 		return nil, errors.New("destination denied")
 	}
@@ -76,13 +83,9 @@ func (d Dialer) DialContext(ctx context.Context, address string) (net.Conn, erro
 		}
 		ips = []netip.Addr{ip}
 	} else {
-		name, err := policy.Normalize(host)
-		if err != nil {
-			return nil, err
-		}
 		ips, err = d.Resolver.Lookup(ctx, name, func(alias string) bool {
 			rule, err := engine.Evaluate(alias)
-			return err == nil && rule.Action != policy.Rejected
+			return err == nil && rule.Action != policy.Rejected && !slices.Contains(d.BlockedHosts, alias)
 		})
 		if err != nil {
 			return nil, err
@@ -92,7 +95,7 @@ func (d Dialer) DialContext(ctx context.Context, address string) (net.Conn, erro
 		return nil, errors.New("no destination addresses")
 	}
 	for _, ip := range ips {
-		if !Public(ip) {
+		if !Public(ip) || slices.ContainsFunc(d.BlockedNetworks, func(prefix netip.Prefix) bool { return prefix.Contains(ip.Unmap()) }) {
 			return nil, errors.New("non-public destination denied")
 		}
 	}
