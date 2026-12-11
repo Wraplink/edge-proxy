@@ -178,7 +178,7 @@ If registration fails, check Backend flags, node token, control key, HTTPS allow
 
 ## Upgrade proxy-eu-01 to credential-free HTTP
 
-Deploy Backend with migration 126 first, retaining the existing node tokens. Confirm the migration is clean and the API's Backend Proxy feature is enabled. Deploy the updated dashboard after Backend. Set `http-port: 8080` for `proxy-eu-01` under `network.proxy-nodes` or set the advertised HTTP port in Admin Network. The advertised port must match the listener's registered port.
+Deploy Backend with migration 126 first, retaining the existing node tokens. Confirm the migration is clean and the API's Backend Proxy feature is enabled. Deploy the updated dashboard after Backend. Set `public-ipv4: 185.194.191.11` and `http-port: 8080` for `proxy-eu-01` under `network.proxy-nodes` or configure both in Admin Network. Keep `proxy-eu-01.wraplink.ir` for TLS clients. The advertised port must match the listener's registered port.
 
 If an existing certificate hook uses `docker compose up --force-recreate`, update it to the restart-based command above before enabling the HTTP overlay. Keep the installation path in the hook consistent with the production checkout.
 
@@ -210,8 +210,8 @@ docker compose -f compose.yml -f compose.http.yml ps edge-proxy
 From an unapproved client network, both of these must fail with a proxy 403. Select **Proxy** and click **Connect** from that network, then repeat. Test **Disconnect** with a transfer in progress and repeat both commands after the lease is revoked.
 
 ```sh
-curl --noproxy '' --proxy http://proxy-eu-01.wraplink.ir:8080 https://example.com
-curl --noproxy '' --proxy http://proxy-eu-01.wraplink.ir:8080 http://example.com
+curl --noproxy '' --proxy http://185.194.191.11:8080 https://example.com
+curl --noproxy '' --proxy http://185.194.191.11:8080 http://example.com
 ```
 
 During rollback, close public TCP 8080 and recreate only Edge Proxy. Keep the upgraded Backend running during the rollback so it can accept outstanding settlements. Keep the same Compose project and volume. Never use `docker compose down -v`.
