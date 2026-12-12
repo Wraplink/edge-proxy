@@ -99,7 +99,11 @@ func run() error {
 		usage = &accounting.Client{BaseURL: base, NodeID: c.NodeID, Token: token, Spool: &accounting.Spool{Dir: spoolDir}, Registry: &accounting.Registry{}}
 		started := time.Now()
 		if err := usage.Spool.Recover(); err != nil {
-			observe.Record(context.Background(), c.NodeID, "spool", started, 0, "recovery")
+			if errors.Is(err, accounting.ErrInterruptedWrites) {
+				observe.Record(context.Background(), c.NodeID, "settlement_manual_reconciliation", started, 0, "interrupted_write")
+			} else {
+				observe.Record(context.Background(), c.NodeID, "spool", started, 0, "recovery")
+			}
 		}
 	} else {
 		if c.IPAuthEnabled || c.PlainSOCKSListen != "" {
@@ -135,7 +139,7 @@ func run() error {
 		}
 		current = store.Current
 		go func() {
-			_ = backend.Run(ctx, 10*time.Second, func(err error) { log.Printf("policy refresh failed: %v", err) })
+			_ = backend.Run(ctx, 10*time.Second, func(err error) { log.Print("policy refresh failed") })
 		}()
 	} else {
 		raw, err := os.ReadFile(os.Getenv("EDGE_PROXY_POLICY_FILE"))
@@ -360,7 +364,7 @@ func run() error {
 			switch {
 			case r.Method != http.MethodGet:
 				http.NotFound(w, r)
-			case r.URL.Path == "/metrics":
+			case r.URL.Path == "/metrics" && metricsAllowed(listener.Addr()):
 				observe.Serve(w)
 			case r.URL.Path == "/health/live":
 				w.WriteHeader(http.StatusNoContent)
@@ -428,4 +432,10 @@ func main() {
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// Use the actual bind address. Client headers cannot opt into metrics.
+func metricsAllowed(addr net.Addr) bool {
+	local, ok := addr.(*net.TCPAddr)
+	return ok && local.IP.IsLoopback()
 }

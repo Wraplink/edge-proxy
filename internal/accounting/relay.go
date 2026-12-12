@@ -2,6 +2,7 @@ package accounting
 
 import (
 	"context"
+	"errors"
 	"github.com/Wraplink/edge-proxy/internal/observe"
 	"io"
 	"net"
@@ -68,9 +69,7 @@ func Run(ctx context.Context, window *Window, peer net.Addr, interrupt func(), t
 	finish, err := window.Start(ctx, peer, cancel)
 	if err != nil {
 		observe.Failed()
-		final, end := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer end()
-		_ = window.Close(final)
+		finishSettlement(ctx, window, 1)
 		return err
 	}
 	defer finish()
@@ -107,14 +106,30 @@ func Run(ctx context.Context, window *Window, peer net.Addr, interrupt func(), t
 	transferErr := transfer(ctx)
 	cancel()
 	<-flushDone
-	for i := 0; i < 3; i++ {
+	finishSettlement(ctx, window, 3)
+	return transferErr
+}
+
+// Preserve the single startup cleanup attempt and three normal close attempts.
+// Only a finalized spool record is safe to replay automatically.
+func finishSettlement(ctx context.Context, window *Window, attempts int) {
+	start := time.Now()
+	var err error
+	for range attempts {
 		final, end := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		err := window.Close(final)
+		err = window.Close(final)
 		end()
 		if err == nil {
-			return transferErr
+			return
+		}
+		if errors.Is(err, errUncertainWrite) {
+			observe.Record(ctx, window.client.NodeID, "settlement_manual_reconciliation", start, 0, "uncertain_write")
+			return
 		}
 	}
-
-	return transferErr
+	category := "inspect_spool"
+	if errors.Is(err, errReplayPending) {
+		category = "replay_pending"
+	}
+	observe.Record(ctx, window.client.NodeID, "settlement_retries_exhausted", start, 0, category)
 }

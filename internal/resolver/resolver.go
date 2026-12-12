@@ -63,6 +63,10 @@ func (d Dialer) DialUDP(ctx context.Context, address string) (net.Conn, error) {
 }
 
 func (d Dialer) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	return d.dialWith(ctx, network, address, (&net.Dialer{}).DialContext)
+}
+
+func (d Dialer) dialWith(ctx context.Context, network, address string, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
@@ -124,13 +128,13 @@ func (d Dialer) dial(ctx context.Context, network, address string) (net.Conn, er
 		}
 	}
 	var last error
-	nd := net.Dialer{}
+
 	// Do not let one unreachable address consume the entire handshake.
 	for i, ip := range ips {
 		deadline, _ := ctx.Deadline()
 		attempt, stop := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(ips)-i))
 		start := time.Now()
-		conn, err := nd.DialContext(attempt, network, net.JoinHostPort(ip.Unmap().String(), strconv.Itoa(n)))
+		conn, err := dial(attempt, network, net.JoinHostPort(ip.Unmap().String(), strconv.Itoa(n)))
 		stop()
 		if network == "tcp" && err != nil {
 			op := "dial_ipv4"

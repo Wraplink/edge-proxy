@@ -85,3 +85,52 @@ func TestDNSChecksAliasesFromAddressAnswers(t *testing.T) {
 		t.Fatal("valid A must not override denied AAAA alias")
 	}
 }
+
+func TestFamilyTimeout(t *testing.T) {
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := dns.Server{PacketConn: packet, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
+		question := q.Question[0]
+		var record string
+		switch {
+		case question.Name == "v4.example." && question.Qtype == dns.TypeA:
+			record = "v4.example. 30 IN A 8.8.8.8"
+		case question.Name == "v6.example." && question.Qtype == dns.TypeAAAA:
+			record = "v6.example. 30 IN AAAA 2606:4700:4700::1111"
+		default:
+			return // Deliberately drop the UDP query.
+		}
+		rr, err := dns.NewRR(record)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		reply := new(dns.Msg).SetReply(q)
+		reply.Answer = []dns.RR{rr}
+		_ = w.WriteMsg(reply)
+	})}
+	go func() { _ = server.ActivateAndServe() }()
+	defer server.Shutdown()
+	r := DNS{Address: packet.LocalAddr().String()}
+	for host, want := range map[string]string{"v4.example": "8.8.8.8", "v6.example": "2606:4700:4700::1111", "both.example": ""} {
+		t.Run(host, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 900*time.Millisecond)
+			defer cancel()
+			got, err := r.Lookup(ctx, host, func(string) bool { return false })
+			if ctx.Err() != nil {
+				t.Fatal("family timeout consumed entire dial budget")
+			}
+			if want == "" {
+				if err == nil || len(got) != 0 {
+					t.Fatal("accepted failed families")
+				}
+				return
+			}
+			if err != nil || len(got) != 1 || got[0].String() != want {
+				t.Fatalf("got %v, %v", got, err)
+			}
+		})
+	}
+}

@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+var errUncertainWrite = errors.New("socket write count requires reconciliation")
+var errReplayPending = errors.New("settlement saved for replay")
+
 type Window struct {
 	mu             sync.Mutex
 	client         Client
@@ -154,7 +157,7 @@ func (w *Window) checkpoint(ctx context.Context, pending int64, upload bool) err
 }
 func (w *Window) settle(ctx context.Context) error {
 	if w.uncertain {
-		return errors.New("socket write count requires reconciliation")
+		return errUncertainWrite
 	}
 	if w.reservation.ID == "" {
 		return nil
@@ -167,6 +170,9 @@ func (w *Window) settle(ctx context.Context) error {
 		}
 	}
 	if err := w.client.Settle(ctx, w.reservation.ID, w.up, w.down); err != nil {
+		if w.client.Spool != nil {
+			return errors.Join(errReplayPending, err)
+		}
 		return err
 	}
 	if w.client.Spool != nil {
