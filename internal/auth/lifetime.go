@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"github.com/Wraplink/edge-proxy/internal/observe"
 	"time"
 )
 
@@ -11,6 +12,11 @@ func Maintain(parent context.Context, initial Grant, renew func(context.Context)
 	ctx, cancel := context.WithCancel(parent)
 	go func() {
 		defer cancel()
+		defer func() {
+			if ctx.Err() == nil {
+				observe.TunnelEnd("AUTHORIZATION_RENEWAL_FAILED")
+			}
+		}()
 		grant := initial
 		for {
 			remaining := time.Until(grant.ExpiresAt)

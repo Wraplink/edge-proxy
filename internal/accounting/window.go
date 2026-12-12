@@ -124,6 +124,9 @@ func (w *Window) write(ctx context.Context, upload bool, p []byte, write func([]
 			w.down += int64(written)
 			w.session.DownloadBytes += int64(written)
 		}
+		if written > 0 {
+			w.session.LastActivityAt = time.Now().UTC()
+		}
 		total += written
 		p = p[written:]
 		if checkpointErr := w.checkpoint(ctx, 0, false); checkpointErr != nil {
@@ -220,6 +223,7 @@ func (w *Window) Start(ctx context.Context, addr net.Addr, cancel context.Cancel
 	w.reservation = r
 	w.subscriptionID = r.SubscriptionID
 	w.session = SessionReport{Protocol: w.protocol, SessionID: w.ticket.ID(), ReservationID: r.ID, ClientIP: host, ConnectedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	w.session.LastActivityAt = w.session.ConnectedAt
 	finish := func() {}
 	if w.client.Registry != nil {
 		start := time.Now()
