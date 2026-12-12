@@ -106,16 +106,23 @@ func (c Client) Reconciled(ctx context.Context, id string) (bool, error) {
 }
 
 type SessionReport struct {
+	Protocol                           string `json:"protocol,omitempty"`
 	SessionID, ReservationID, ClientIP string
 	ConnectedAt                        time.Time
 	UploadBytes, DownloadBytes         int64
 	Closed                             bool
 }
 
-func (c Client) RegisterNode(ctx context.Context, region string, capacity, httpPort int) error {
+func (c Client) RegisterNode(ctx context.Context, region string, capacity, httpPort, plainSOCKSPort int, socksUDP bool) error {
 	input := map[string]any{"region": region, "capacity": capacity}
 	if httpPort != 0 {
 		input["http_port"] = httpPort
+	}
+	if plainSOCKSPort > 0 {
+		input["socks5_port"] = plainSOCKSPort
+	}
+	if socksUDP {
+		input["socks5_udp"] = true
 	}
 	return c.call(ctx, "nodes/register", input, 204, nil)
 }

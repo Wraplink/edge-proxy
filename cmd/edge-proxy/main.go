@@ -100,8 +100,8 @@ func run() error {
 			log.Printf("accounting recovery: %v", err)
 		}
 	} else {
-		if c.IPAuthEnabled {
-			return errors.New("IP authorization requires a production backend")
+		if c.IPAuthEnabled || c.PlainSOCKSListen != "" {
+			return errors.New("IP authorization and plaintext SOCKS5 require a production backend")
 		}
 		// Static credentials are development-only; never bind them publicly.
 		for _, a := range []string{c.SOCKSListen, c.HTTPListen} {
@@ -200,9 +200,25 @@ func run() error {
 		}
 		defer plain.Close()
 	}
+	d.LiteralNetworks = c.LiteralNetworks
+	var plainSOCKS net.Listener
+	if c.PlainSOCKSListen != "" {
+		plainSOCKS, err = net.Listen("tcp", c.PlainSOCKSListen)
+		if err != nil {
+			return err
+		}
+		defer plainSOCKS.Close()
+	}
+	var udpRelay *socks5.UDPRelay
+	if c.UDPFirst != 0 {
+		udpRelay = &socks5.UDPRelay{Bind: c.UDPBind, Advertise: c.UDPAdvertise, First: c.UDPFirst, Last: c.UDPLast, Dial: d.DialUDP}
+		if err := udpRelay.Probe(); err != nil {
+			return fmt.Errorf("SOCKS5 UDP readiness: %w", err)
+		}
+	}
 	var lastRegistration atomic.Int64
 	if usage != nil {
-		if err := usage.RegisterNode(ctx, c.Region, c.MaxConnections, c.HTTPPort); err != nil {
+		if err := usage.RegisterNode(ctx, c.Region, c.MaxConnections, c.HTTPPort, c.PlainSOCKSPort, c.UDPFirst != 0); err != nil {
 			return fmt.Errorf("proxy registration: %w", err)
 		}
 		lastRegistration.Store(time.Now().Unix())
@@ -234,7 +250,7 @@ func run() error {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					if err := usage.RegisterNode(ctx, c.Region, c.MaxConnections, c.HTTPPort); err != nil {
+					if err := usage.RegisterNode(ctx, c.Region, c.MaxConnections, c.HTTPPort, c.PlainSOCKSPort, c.UDPFirst != 0); err != nil {
 						log.Printf("proxy heartbeat failed: %v", err)
 					} else {
 						lastRegistration.Store(time.Now().Unix())
@@ -254,6 +270,9 @@ func run() error {
 	}
 	limiter := httpconnect.NewRequestLimiter()
 	socks := socks5.Server{AuthorizeIP: authorizeIP, AllowRequest: limiter.Allow, Authenticate: authenticate, Authorize: authorize, Renew: renew, Accounting: usage, Dial: d.DialContext, HandshakeTimeout: c.HandshakeTimeout}
+	plainSOCKSHandler := socks
+	plainSOCKSHandler.DisablePassword = !c.PlainSOCKSCredentials
+	plainSOCKSHandler.UDP = udpRelay
 	connect := httpconnect.Server{AuthorizeIP: authorizeIP, AllowRequest: limiter.Allow, Authenticate: authenticate, Authorize: authorize, Renew: renew, Accounting: usage, Dial: d.DialContext, Context: ctx, HandshakeTimeout: c.HandshakeTimeout}
 	var httpHandlers sync.WaitGroup
 	var httpGate sync.Mutex
@@ -278,22 +297,30 @@ func run() error {
 	if plain != nil {
 		spec := connect
 		spec.Plaintext = true
+		spec.AllowPlaintextCredentials = c.PlainHTTPCredentials
 		plainServer = newHTTPServer(spec)
+		listenerCount++
+	}
+	if plainSOCKS != nil {
 		listenerCount++
 	}
 	errs := make(chan error, listenerCount)
 	var wg sync.WaitGroup
-	go func() {
+	serveSOCKS := func(listener net.Listener, handler socks5.Server) {
 		for {
-			conn, err := sl.Accept()
+			conn, err := listener.Accept()
 			if err != nil {
 				errs <- err
 				return
 			}
 			wg.Add(1)
-			go func() { defer wg.Done(); socks.Handle(ctx, conn) }()
+			go func() { defer wg.Done(); handler.Handle(ctx, conn) }()
 		}
-	}()
+	}
+	go serveSOCKS(sl, socks)
+	if plainSOCKS != nil {
+		go serveSOCKS(limitedListener{plainSOCKS, slots}, plainSOCKSHandler)
+	}
 	go func() { errs <- hs.Serve(hl) }()
 	if plainServer != nil {
 		go func() { errs <- plainServer.Serve(limitedListener{plain, slots}) }()
@@ -304,6 +331,9 @@ func run() error {
 		httpGate.Unlock()
 		hs.Close()
 		hl.Close()
+		if plainSOCKS != nil {
+			plainSOCKS.Close()
+		}
 		if plainServer != nil {
 			plainServer.Close()
 			plain.Close()

@@ -2,10 +2,12 @@ package controlplane
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -63,7 +65,18 @@ func (b Backend) Sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return b.Store.Replace(b.Store.Revision()+1, blocks, b.TTL)
+	var restrictions struct {
+		Networks []netip.Prefix `json:"proxy_blocked_networks"`
+	}
+	if err := json.Unmarshal(snapshot, &restrictions); err != nil {
+		return err
+	}
+	for _, prefix := range restrictions.Networks {
+		if !prefix.IsValid() || prefix.Addr().Is4In6() || prefix.Masked() != prefix {
+			return errors.New("invalid Proxy network restriction")
+		}
+	}
+	return b.Store.Replace(b.Store.Revision()+1, blocks, b.TTL, restrictions.Networks...)
 }
 func (b Backend) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
 	if interval <= 0 || interval >= b.TTL {

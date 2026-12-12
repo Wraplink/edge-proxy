@@ -14,16 +14,17 @@ import (
 )
 
 type Server struct {
-	Accounting       *accounting.Client
-	AuthorizeIP      func(context.Context, net.Addr) (auth.Grant, error)
-	Plaintext        bool
-	AllowRequest     func(netip.Addr) bool
-	Authorize        func(context.Context, string, string) (auth.Grant, error)
-	Renew            func(context.Context, string, string) (auth.Grant, error)
-	Authenticate     func(context.Context, string, string) bool
-	Dial             func(context.Context, string) (net.Conn, error)
-	Context          context.Context
-	HandshakeTimeout time.Duration
+	Accounting                *accounting.Client
+	AuthorizeIP               func(context.Context, net.Addr) (auth.Grant, error)
+	Plaintext                 bool
+	AllowPlaintextCredentials bool
+	AllowRequest              func(netip.Addr) bool
+	Authorize                 func(context.Context, string, string) (auth.Grant, error)
+	Renew                     func(context.Context, string, string) (auth.Grant, error)
+	Authenticate              func(context.Context, string, string) bool
+	Dial                      func(context.Context, string) (net.Conn, error)
+	Context                   context.Context
+	HandshakeTimeout          time.Duration
 }
 
 func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +49,7 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(credentials) == 0 && s.AuthorizeIP != nil && peerErr == nil {
 		grant, err = s.AuthorizeIP(ctx, net.TCPAddrFromAddrPort(netip.AddrPortFrom(peer, 0)))
 		authenticated = err == nil && grant.Allowed && grant.ExpiresAt.After(time.Now())
-	} else if !s.Plaintext && len(credentials) == 1 && ok && strings.EqualFold(scheme, "Basic") && err == nil && valid {
+	} else if (!s.Plaintext || s.AllowPlaintextCredentials) && len(credentials) == 1 && ok && strings.EqualFold(scheme, "Basic") && err == nil && valid {
 		if s.Authorize != nil {
 			grant, err = s.Authorize(ctx, user, pass)
 			authenticated = err == nil && grant.Allowed && grant.ExpiresAt.After(time.Now())
@@ -61,18 +62,18 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	user, pass = "", ""
 	if !authenticated {
 		w.Header().Set("Connection", "close")
-		if !s.Plaintext {
+		if !s.Plaintext || s.AllowPlaintextCredentials {
 			w.Header().Set("Proxy-Authenticate", "Basic realm=\"WrapLink\"")
 		}
 		status := http.StatusProxyAuthRequired
-		if s.Plaintext {
+		if s.Plaintext && !s.AllowPlaintextCredentials {
 			status = http.StatusForbidden
 		}
 		http.Error(w, "Proxy authorization required", status)
 		return
 	}
 	if r.Method != http.MethodConnect {
-		if s.Plaintext {
+		if s.Accounting != nil && s.Renew != nil {
 			s.forward(ctx, w, r, grant)
 			return
 		}

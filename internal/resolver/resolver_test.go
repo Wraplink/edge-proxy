@@ -3,6 +3,8 @@ package resolver
 import (
 	"context"
 	"github.com/Wraplink/edge-proxy/internal/policy"
+	"io"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -49,5 +51,64 @@ func TestMixedDNSDenied(t *testing.T) {
 	if c, err := d.DialContext(context.Background(), "example.com:443"); err == nil {
 		c.Close()
 		t.Fatal("unexpected connection")
+	}
+}
+
+func TestLiteralAllowlistStillDeniesInfrastructure(t *testing.T) {
+	engine, err := policy.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Dialer{
+		Policy: func() *policy.Engine { return engine },
+		Resolver: lookupFunc(func(context.Context, string, func(string) bool) ([]netip.Addr, error) {
+			t.Fatal("literal must not resolve DNS")
+			return nil, nil
+		}),
+		Timeout:         time.Second,
+		LiteralNetworks: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")},
+	}
+	for _, raw := range []string{"127.0.0.1:80", "169.254.169.254:80", "[::1]:80", "[fc00::1]:80", "[::ffff:10.0.0.1]:80"} {
+		if _, err := d.DialUDP(t.Context(), raw); err == nil {
+			t.Errorf("accepted protected destination %s", raw)
+		}
+	}
+}
+
+func TestAdministrativeNetworkDenyOverridesAllowlist(t *testing.T) {
+	var store policy.Store
+	blocked := netip.MustParsePrefix("8.8.8.0/24")
+	if err := store.Replace(1, []policy.Rule{}, time.Minute, blocked); err != nil {
+		t.Fatal(err)
+	}
+	d := Dialer{
+		Policy: store.Current, Timeout: time.Second,
+		LiteralNetworks: []netip.Prefix{blocked},
+		Resolver: lookupFunc(func(context.Context, string, func(string) bool) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+		}),
+	}
+	for _, dest := range []string{"8.8.8.8:53", "[::ffff:8.8.8.8]:53", "allowed.example:53"} {
+		if conn, err := d.DialUDP(t.Context(), dest); err == nil {
+			conn.Close()
+			t.Errorf("accepted blocked %s", dest)
+		}
+	}
+}
+
+func TestActiveConnectionClosesAfterSnapshotExpiry(t *testing.T) {
+	var store policy.Store
+	if err := store.Replace(1, []policy.Rule{}, 50*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	inside, outside := net.Pipe()
+	defer outside.Close()
+	conn := watchPolicy(inside, func() bool { return store.Current() != nil })
+	defer conn.Close()
+	if err := outside.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := outside.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("want closed connection, got %v", err)
 	}
 }
