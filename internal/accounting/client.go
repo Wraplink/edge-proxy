@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Wraplink/edge-proxy/internal/observe"
 	"io"
 	"net/http"
 	"net/url"
@@ -30,7 +31,14 @@ type Reservation struct {
 	ExpiresAt      time.Time
 }
 
-func (c Client) call(ctx context.Context, path string, input map[string]any, status int, out any) error {
+func (c Client) call(ctx context.Context, path string, input map[string]any, status int, out any) (result error) {
+	start := time.Now()
+	var code int
+	var cause error
+	var reason string
+	defer func() {
+		observe.Backend(ctx, c.NodeID, "backend_"+strings.ReplaceAll(path, "/", "_"), start, code, result, cause, reason)
+	}()
 	u, err := url.Parse(c.BaseURL)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || len(c.Token) < 32 || c.NodeID == "" {
 		return errors.New("invalid accounting configuration")
@@ -49,9 +57,14 @@ func (c Client) call(ctx context.Context, path string, input map[string]any, sta
 	h := http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := h.Do(req)
 	if err != nil {
+		cause = err
 		return errUnavailable
 	}
 	defer resp.Body.Close()
+	code = resp.StatusCode
+	if path == "sessions/report" {
+		reason = resp.Header.Get("X-Proxy-Report-Error")
+	}
 	if resp.StatusCode != status {
 		return errors.New("accounting rejected")
 	}
@@ -67,7 +80,9 @@ func (c Client) call(ctx context.Context, path string, input map[string]any, sta
 func (c Client) Reserve(ctx context.Context, tunnel, ticket string, n int64) (Reservation, error) {
 	var r Reservation
 	if c.Spool != nil {
+		start := time.Now()
 		if err := c.Spool.CheckRoom(); err != nil {
+			observe.Record(ctx, c.NodeID, "spool", start, 0, "admission")
 			return r, err
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/Wraplink/edge-proxy/internal/accounting"
 	"github.com/Wraplink/edge-proxy/internal/auth"
+	"github.com/Wraplink/edge-proxy/internal/observe"
 	"io"
 	"net"
 	"net/netip"
@@ -49,6 +50,9 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 	deadline := time.Now().Add(s.HandshakeTimeout)
 	if err := c.SetDeadline(deadline); err != nil {
 		return
+	}
+	if s.Accounting != nil {
+		ctx = observe.WithRequest(ctx, s.Accounting.NodeID, "")
 	}
 	handshake, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -122,7 +126,16 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 		reply(c, 1)
 		return
 	}
-	upstream, err := s.Dial(handshake, net.JoinHostPort(host, strconv.Itoa(int(port))))
+	target := net.JoinHostPort(host, strconv.Itoa(int(port)))
+	ctx = observe.WithTarget(ctx, target)
+	start := time.Now()
+	upstream, err := s.Dial(observe.Copy(handshake, ctx), target)
+	category := ""
+	if err != nil {
+		category = observe.Category(err)
+		observe.Failed()
+	}
+	observe.Record(ctx, "", "upstream", start, 0, category)
 	if err != nil {
 		reply(c, 1)
 		return

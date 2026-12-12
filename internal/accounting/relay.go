@@ -2,8 +2,9 @@ package accounting
 
 import (
 	"context"
+	"errors"
+	"github.com/Wraplink/edge-proxy/internal/observe"
 	"io"
-	"log"
 	"net"
 	"time"
 )
@@ -67,18 +68,17 @@ func Run(ctx context.Context, window *Window, peer net.Addr, interrupt func(), t
 	defer stop()
 	finish, err := window.Start(ctx, peer, cancel)
 	if err != nil {
-		final, end := context.WithTimeout(context.Background(), 5*time.Second)
-		defer end()
-		_ = window.Close(final)
+		observe.Failed()
+		finishSettlement(ctx, window, 1)
 		return err
 	}
 	defer finish()
+	observe.Active(1)
+	defer observe.Active(-1)
 	defer func() {
-		final, end := context.WithTimeout(context.Background(), 5*time.Second)
+		final, end := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer end()
-		if err := window.Report(final, true); err != nil {
-			log.Print("proxy session close report failed")
-		}
+		_ = window.Report(final, true)
 	}()
 	flushDone := make(chan struct{})
 	go func() {
@@ -106,14 +106,30 @@ func Run(ctx context.Context, window *Window, peer net.Addr, interrupt func(), t
 	transferErr := transfer(ctx)
 	cancel()
 	<-flushDone
-	for i := 0; i < 3; i++ {
-		final, end := context.WithTimeout(context.Background(), 5*time.Second)
-		err := window.Close(final)
+	finishSettlement(ctx, window, 3)
+	return transferErr
+}
+
+// Preserve the single startup cleanup attempt and three normal close attempts.
+// Only a finalized spool record is safe to replay automatically.
+func finishSettlement(ctx context.Context, window *Window, attempts int) {
+	start := time.Now()
+	var err error
+	for range attempts {
+		final, end := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err = window.Close(final)
 		end()
 		if err == nil {
-			return transferErr
+			return
+		}
+		if errors.Is(err, errUncertainWrite) {
+			observe.Record(ctx, window.client.NodeID, "settlement_manual_reconciliation", start, 0, "uncertain_write")
+			return
 		}
 	}
-	log.Print("proxy usage settlement failed; reservation requires reconciliation")
-	return transferErr
+	category := "inspect_spool"
+	if errors.Is(err, errReplayPending) {
+		category = "replay_pending"
+	}
+	observe.Record(ctx, window.client.NodeID, "settlement_retries_exhausted", start, 0, category)
 }

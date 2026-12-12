@@ -11,6 +11,8 @@ import (
 	"sync"
 )
 
+var ErrInterruptedWrites = errors.New("interrupted socket writes require reconciliation")
+
 type Settlement struct {
 	ID               string
 	Upload, Download int64
@@ -204,7 +206,7 @@ func (s *Spool) Recover() error {
 		}
 	}
 	if unresolved > 0 {
-		return fmt.Errorf("%d interrupted socket writes require reconciliation", unresolved)
+		return fmt.Errorf("%d %w", unresolved, ErrInterruptedWrites)
 	}
 	return nil
 }

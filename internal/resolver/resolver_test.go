@@ -112,3 +112,49 @@ func TestActiveConnectionClosesAfterSnapshotExpiry(t *testing.T) {
 		t.Fatalf("want closed connection, got %v", err)
 	}
 }
+
+func TestTCPAddressFallbackRespectsPolicy(t *testing.T) {
+	engine, err := policy.New([]policy.Rule{{Domain: "blocked.example", Action: policy.Rejected}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Dialer{Policy: func() *policy.Engine { return engine }, Timeout: time.Second, Resolver: lookupFunc(func(_ context.Context, name string, allow func(string) bool) ([]netip.Addr, error) {
+		if name == "alias.example" && !allow("blocked.example") {
+			return nil, net.ErrClosed
+		}
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")}, nil
+	})}
+	calls := 0
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		calls++
+		if calls == 1 {
+			if addr != "8.8.8.8:443" {
+				t.Fatal(addr)
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		if addr != "1.1.1.1:443" || ctx.Err() != nil {
+			t.Fatal("no remaining budget for second IP")
+		}
+		a, b := net.Pipe()
+		t.Cleanup(func() { b.Close() })
+		return a, nil
+	}
+	conn, err := d.dialWith(t.Context(), "tcp", "allowed.example:443", dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if calls != 2 {
+		t.Fatal(calls)
+	}
+	for _, host := range []string{"blocked.example", "alias.example", "allowed.example"} {
+		if host == "allowed.example" {
+			d.BlockedNetworks = []netip.Prefix{netip.MustParsePrefix("1.1.1.0/24")}
+		}
+		if _, err := d.dialWith(t.Context(), "tcp", host+":443", dial); err == nil || calls != 2 {
+			t.Fatalf("policy bypass for %s", host)
+		}
+	}
+}

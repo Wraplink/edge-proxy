@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"github.com/Wraplink/edge-proxy/internal/auth"
+	"github.com/Wraplink/edge-proxy/internal/observe"
 	"net"
 	"sync"
 	"time"
 )
+
+var errUncertainWrite = errors.New("socket write count requires reconciliation")
+var errReplayPending = errors.New("settlement saved for replay")
 
 type Window struct {
 	mu             sync.Mutex
@@ -32,12 +36,16 @@ func NewDatagramWindow(c Client, ticket *auth.Ticket) *Window {
 }
 
 func (w *Window) reserve(ctx context.Context) (Reservation, error) {
+	start := time.Now()
 	var r Reservation
 	err := w.ticket.Use(func(tunnel, secret string) error {
 		var err error
 		r, err = w.client.Reserve(ctx, tunnel, secret, 4*1024*1024)
 		return err
 	})
+	if err != nil {
+		observe.Record(ctx, w.client.NodeID, "reservation", start, 0, observe.Category(err))
+	}
 	return r, err
 }
 
@@ -86,7 +94,7 @@ func (w *Window) write(ctx context.Context, upload bool, p []byte, write func([]
 		if !w.activated {
 			// A crash can occur after Backend commits activation and before
 			// the first write. Persist the zero-count checkpoint first.
-			if err := w.checkpoint(0, false); err != nil {
+			if err := w.checkpoint(ctx, 0, false); err != nil {
 				return total, err
 			}
 			if err := w.client.Activate(ctx, w.reservation.ID); err != nil {
@@ -101,7 +109,7 @@ func (w *Window) write(ctx context.Context, upload bool, p []byte, write func([]
 		if n > remaining {
 			n = remaining
 		}
-		if err := w.checkpoint(n, upload); err != nil {
+		if err := w.checkpoint(ctx, n, upload); err != nil {
 			return total, err
 		}
 		written, err := write(p[:int(n)])
@@ -118,7 +126,7 @@ func (w *Window) write(ctx context.Context, upload bool, p []byte, write func([]
 		}
 		total += written
 		p = p[written:]
-		if checkpointErr := w.checkpoint(0, false); checkpointErr != nil {
+		if checkpointErr := w.checkpoint(ctx, 0, false); checkpointErr != nil {
 			return total, checkpointErr
 		}
 		if err != nil {
@@ -133,32 +141,44 @@ func (w *Window) write(ctx context.Context, upload bool, p []byte, write func([]
 	}
 	return total, nil
 }
-func (w *Window) checkpoint(pending int64, upload bool) error {
+func (w *Window) checkpoint(ctx context.Context, pending int64, upload bool) error {
 	if w.client.Spool == nil {
 		return nil
 	}
-	return w.client.Spool.checkpoint(writeCheckpoint{
+	start := time.Now()
+	err := w.client.Spool.checkpoint(writeCheckpoint{
 		Settlement: Settlement{ID: w.reservation.ID, Upload: w.up, Download: w.down},
 		Pending:    pending, UploadPending: upload,
 	})
+	if err != nil {
+		observe.Record(ctx, w.client.NodeID, "spool", start, 0, "checkpoint")
+	}
+	return err
 }
 func (w *Window) settle(ctx context.Context) error {
 	if w.uncertain {
-		return errors.New("socket write count requires reconciliation")
+		return errUncertainWrite
 	}
 	if w.reservation.ID == "" {
 		return nil
 	}
 	if w.client.Spool != nil {
+		start := time.Now()
 		if err := w.client.Spool.Save(Settlement{ID: w.reservation.ID, Upload: w.up, Download: w.down}); err != nil {
+			observe.Record(ctx, w.client.NodeID, "spool", start, 0, "save")
 			return err
 		}
 	}
 	if err := w.client.Settle(ctx, w.reservation.ID, w.up, w.down); err != nil {
+		if w.client.Spool != nil {
+			return errors.Join(errReplayPending, err)
+		}
 		return err
 	}
 	if w.client.Spool != nil {
+		start := time.Now()
 		if err := w.client.Spool.Remove(w.reservation.ID); err != nil {
+			observe.Record(ctx, w.client.NodeID, "spool", start, 0, "remove")
 			return err
 		}
 	}
@@ -202,8 +222,10 @@ func (w *Window) Start(ctx context.Context, addr net.Addr, cancel context.Cancel
 	w.session = SessionReport{Protocol: w.protocol, SessionID: w.ticket.ID(), ReservationID: r.ID, ClientIP: host, ConnectedAt: time.Now().UTC().Truncate(time.Microsecond)}
 	finish := func() {}
 	if w.client.Registry != nil {
+		start := time.Now()
 		finish, err = w.client.Registry.Add(w.session.SessionID, cancel)
 		if err != nil {
+			observe.Record(ctx, w.client.NodeID, "registry", start, 0, "registration")
 			return nil, err
 		}
 	}
