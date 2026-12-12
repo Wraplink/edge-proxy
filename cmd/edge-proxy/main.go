@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Wraplink/edge-proxy/internal/accounting"
+	"github.com/Wraplink/edge-proxy/internal/observe"
 	"log"
 	"net"
 	"net/http"
@@ -96,8 +97,9 @@ func run() error {
 			return errors.New("production usage spool directory required")
 		}
 		usage = &accounting.Client{BaseURL: base, NodeID: c.NodeID, Token: token, Spool: &accounting.Spool{Dir: spoolDir}, Registry: &accounting.Registry{}}
+		started := time.Now()
 		if err := usage.Spool.Recover(); err != nil {
-			log.Printf("accounting recovery: %v", err)
+			observe.Record(context.Background(), c.NodeID, "spool", started, 0, "recovery")
 		}
 	} else {
 		if c.IPAuthEnabled || c.PlainSOCKSListen != "" {
@@ -226,8 +228,9 @@ func run() error {
 			ticker := time.NewTicker(10 * time.Second)
 			defer ticker.Stop()
 			for {
+				started := time.Now()
 				if err := usage.Spool.Replay(ctx, *usage); err != nil && ctx.Err() == nil {
-					log.Printf("usage replay failed: %v", err)
+					observe.Record(ctx, c.NodeID, "spool", started, 0, "replay")
 				}
 				select {
 				case <-ctx.Done():
@@ -357,6 +360,8 @@ func run() error {
 			switch {
 			case r.Method != http.MethodGet:
 				http.NotFound(w, r)
+			case r.URL.Path == "/metrics":
+				observe.Serve(w)
 			case r.URL.Path == "/health/live":
 				w.WriteHeader(http.StatusNoContent)
 			case r.URL.Path == "/health/tls" && certificates != nil:

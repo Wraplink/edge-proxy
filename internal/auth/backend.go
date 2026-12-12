@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Wraplink/edge-proxy/internal/observe"
 	"io"
 	"net"
 	"net/http"
@@ -67,7 +68,15 @@ func (b Backend) Renew(ctx context.Context, tunnel, ticket string) (Grant, error
 	return b.grant(ctx, url+"/renew", map[string]string{"node_id": b.NodeID, "ticket": ticket, "tunnel_id": tunnel})
 }
 
-func (b Backend) grant(ctx context.Context, endpoint string, input map[string]string) (Grant, error) {
+func (b Backend) grant(ctx context.Context, endpoint string, input map[string]string) (g Grant, result error) {
+	start := time.Now()
+	var code int
+	var cause error
+	op := "backend_authorize"
+	if strings.HasSuffix(endpoint, "/renew") {
+		op = "backend_renew"
+	}
+	defer func() { observe.Backend(ctx, b.NodeID, op, start, code, result, cause, "") }()
 	var grant Grant
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || b.Token == "" || b.NodeID == "" {
@@ -87,9 +96,11 @@ func (b Backend) grant(ctx context.Context, endpoint string, input map[string]st
 	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
+		cause = err
 		return grant, errors.New("authentication unavailable")
 	}
 	defer resp.Body.Close()
+	code = resp.StatusCode
 	if resp.StatusCode != 200 {
 		return grant, errors.New("authentication denied")
 	}

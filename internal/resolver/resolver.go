@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Wraplink/edge-proxy/internal/observe"
 	"github.com/Wraplink/edge-proxy/internal/policy"
 )
 
@@ -114,6 +115,7 @@ func (d Dialer) dial(ctx context.Context, network, address string) (net.Conn, er
 	}
 
 	if len(ips) == 0 {
+		observe.Record(ctx, "", "dns", time.Now(), 0, "no_addresses")
 		return nil, errors.New("no destination addresses")
 	}
 	for _, ip := range ips {
@@ -123,8 +125,20 @@ func (d Dialer) dial(ctx context.Context, network, address string) (net.Conn, er
 	}
 	var last error
 	nd := net.Dialer{}
-	for _, ip := range ips {
-		conn, err := nd.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), strconv.Itoa(n)))
+	// Do not let one unreachable address consume the entire handshake.
+	for i, ip := range ips {
+		deadline, _ := ctx.Deadline()
+		attempt, stop := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(ips)-i))
+		start := time.Now()
+		conn, err := nd.DialContext(attempt, network, net.JoinHostPort(ip.Unmap().String(), strconv.Itoa(n)))
+		stop()
+		if network == "tcp" && err != nil {
+			op := "dial_ipv4"
+			if ip.Is6() {
+				op = "dial_ipv6"
+			}
+			observe.Record(ctx, "", op, start, 0, observe.Category(err))
+		}
 		if err == nil {
 			valid := func() bool {
 				current := d.Policy()

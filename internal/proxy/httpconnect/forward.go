@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"github.com/Wraplink/edge-proxy/internal/observe"
 	"io"
 	"net"
 	"net/http"
@@ -35,22 +36,22 @@ func (s Server) forward(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Connection", "close")
 	if r.URL.Scheme != "http" || r.URL.Host == "" || r.URL.User != nil || r.URL.Opaque != "" ||
 		r.URL.Fragment != "" || r.Host != r.URL.Host || r.Header.Get("Upgrade") != "" {
-		http.Error(w, "Invalid destination", http.StatusBadRequest)
+		proxyError(w, "Invalid destination", http.StatusBadRequest)
 		return
 	}
 	port := r.URL.Port()
 	if port == "" {
 		port = "80"
 	}
-	upstream, err := s.Dial(ctx, net.JoinHostPort(r.URL.Hostname(), port))
+	upstream, err := s.dial(ctx, net.JoinHostPort(r.URL.Hostname(), port))
 	if err != nil {
-		http.Error(w, "Destination unavailable", http.StatusBadGateway)
+		proxyError(w, "Destination unavailable", http.StatusBadGateway)
 		return
 	}
 	defer upstream.Close()
 
 	if s.Accounting == nil {
-		http.Error(w, "Accounting unavailable", http.StatusServiceUnavailable)
+		proxyError(w, "Accounting unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	controller := http.NewResponseController(w)
@@ -58,7 +59,7 @@ func (s Server) forward(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return
 	}
 	ticket := auth.NewTicket(grant)
-	lifetime, cancel := auth.Maintain(s.Context, grant, func(ctx context.Context) (auth.Grant, error) {
+	lifetime, cancel := auth.Maintain(observe.Copy(s.Context, ctx), grant, func(ctx context.Context) (auth.Grant, error) {
 		return ticket.Renew(ctx, s.Renew)
 	})
 	defer cancel()
@@ -106,6 +107,7 @@ func (s Server) forward(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		if err != nil {
 			return err
 		}
+		observe.Status(response.StatusCode)
 		hijacked = true
 		defer client.Close()
 		closeClient := context.AfterFunc(ctx, func() { client.Close() })
@@ -113,7 +115,7 @@ func (s Server) forward(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return response.Write(window.Writer(ctx, client, false))
 	})
 	if err != nil && !hijacked {
-		http.Error(w, "Proxy request failed", http.StatusBadGateway)
+		proxyError(w, "Proxy request failed", http.StatusBadGateway)
 	}
 }
 

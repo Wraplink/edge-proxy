@@ -31,7 +31,7 @@ func (l *RequestLimiter) Allow(ip netip.Addr) bool {
 	defer l.mu.Unlock()
 	b := &l.buckets[maphash.String(l.seed, ip.String())%uint64(len(l.buckets))]
 	now := time.Now()
-	b.tokens = min(60, b.tokens+now.Sub(b.at).Seconds()*10)
+	b.tokens = min(100, b.tokens+now.Sub(b.at).Seconds()*10)
 	b.at = now
 	if b.tokens < 1 {
 		return false

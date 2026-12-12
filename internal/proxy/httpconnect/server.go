@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"github.com/Wraplink/edge-proxy/internal/accounting"
 	"github.com/Wraplink/edge-proxy/internal/auth"
+	"github.com/Wraplink/edge-proxy/internal/observe"
 	"io"
 	"net"
 	"net/http"
@@ -29,15 +30,22 @@ type Server struct {
 
 func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if (s.Authenticate == nil && s.Authorize == nil && s.AuthorizeIP == nil) || ((s.Authorize != nil || s.AuthorizeIP != nil) && s.Renew == nil) || (s.Plaintext && (s.AuthorizeIP == nil || s.Accounting == nil)) || s.Dial == nil || s.Context == nil || s.HandshakeTimeout <= 0 {
-		http.Error(w, "Unavailable", 503)
+		proxyError(w, "Unavailable", 503)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.HandshakeTimeout)
 	defer cancel()
+	node := ""
+	if s.Accounting != nil {
+		node = s.Accounting.NodeID
+	}
+	ctx = observe.WithRequest(ctx, node, r.Host)
+	started := time.Now()
 	peer, peerErr := auth.PeerIP(r.RemoteAddr)
 	if s.AllowRequest != nil && (peerErr != nil || !s.AllowRequest(peer)) {
 		w.Header().Set("Connection", "close")
-		http.Error(w, "Too many proxy requests", http.StatusTooManyRequests)
+		observe.Record(ctx, node, "authorization", started, 429, "rate_limited")
+		proxyError(w, "Too many proxy requests", http.StatusTooManyRequests)
 		return
 	}
 	credentials := r.Header.Values("Proxy-Authorization")
@@ -69,7 +77,8 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.Plaintext && !s.AllowPlaintextCredentials {
 			status = http.StatusForbidden
 		}
-		http.Error(w, "Proxy authorization required", status)
+		observe.Record(ctx, node, "authorization", started, status, "denied")
+		proxyError(w, "Proxy authorization required", status)
 		return
 	}
 	if r.Method != http.MethodConnect {
@@ -77,26 +86,26 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.forward(ctx, w, r, grant)
 			return
 		}
-		http.Error(w, "CONNECT required", 405)
+		proxyError(w, "CONNECT required", 405)
 		return
 	}
 	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
-		http.Error(w, "Unexpected request body", 400)
+		proxyError(w, "Unexpected request body", 400)
 		return
 	}
 	target := r.RequestURI
 	if _, _, err := net.SplitHostPort(target); err != nil || r.Host != target {
-		http.Error(w, "Invalid destination", 400)
+		proxyError(w, "Invalid destination", 400)
 		return
 	}
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
-		http.Error(w, "Tunnel unavailable", 501)
+		proxyError(w, "Tunnel unavailable", 501)
 		return
 	}
-	upstream, err := s.Dial(ctx, target)
+	upstream, err := s.dial(ctx, target)
 	if err != nil {
-		http.Error(w, "Destination unavailable", 502)
+		proxyError(w, "Destination unavailable", 502)
 		return
 	}
 	defer upstream.Close()
@@ -106,7 +115,7 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer client.Close()
 	ticket := auth.NewTicket(grant)
-	lifetime := s.Context
+	lifetime := observe.Copy(s.Context, ctx)
 	if !grant.ExpiresAt.IsZero() {
 		var end context.CancelFunc
 		lifetime, end = auth.Maintain(lifetime, grant, func(renew context.Context) (auth.Grant, error) { return ticket.Renew(renew, s.Renew) })
@@ -125,6 +134,7 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := rw.Flush(); err != nil {
 			return err
 		}
+		observe.Status(200)
 		established = true
 		return client.SetDeadline(time.Time{})
 	}
@@ -132,6 +142,8 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.Accounting != nil {
 		err := accounting.Relay(lifetime, accounting.NewWindow(*s.Accounting, ticket), client, upstream, rw.Reader, ready)
 		if err != nil && !established {
+			observe.Record(lifetime, node, "connect_start", started, 503, observe.Category(err))
+			observe.Status(503)
 			_ = client.SetWriteDeadline(time.Now().Add(time.Second))
 			_, _ = io.WriteString(client, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 		}
@@ -158,4 +170,22 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	go copyHalf(client, upstream)
 	<-done
 	<-done
+}
+
+func proxyError(w http.ResponseWriter, message string, status int) {
+	observe.Status(status)
+	http.Error(w, message, status)
+}
+func (s Server) dial(ctx context.Context, target string) (net.Conn, error) {
+	start := time.Now()
+	conn, err := s.Dial(ctx, target)
+	category := ""
+	status := 0
+	if err != nil {
+		category = observe.Category(err)
+		status = 502
+		observe.Failed()
+	}
+	observe.Record(ctx, "", "upstream", start, status, category)
+	return conn, err
 }

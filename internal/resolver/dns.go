@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Wraplink/edge-proxy/internal/observe"
+	"net"
 	"net/netip"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -15,14 +18,45 @@ type DNS struct {
 	Address string
 }
 
+var errServFail = errors.New("origin DNS SERVFAIL")
+
 func (r DNS) Lookup(ctx context.Context, host string, allowAlias func(string) bool) ([]netip.Addr, error) {
 	var addresses []netip.Addr
+	var transient error
 	for _, queryType := range []uint16{dns.TypeA, dns.TypeAAAA} {
-		result, err := r.lookupType(ctx, dns.Fqdn(host), queryType, allowAlias)
+		start := time.Now()
+		// Reserve time for the other family and dialing, even on a silent resolver.
+		budget := 2 * time.Second
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)/3)
+		}
+		attempt, cancel := context.WithTimeout(ctx, budget)
+		result, err := r.lookupType(attempt, dns.Fqdn(host), queryType, allowAlias)
+		cancel()
 		if err != nil {
-			return nil, err
+			var ne net.Error
+			category := "invalid_or_denied"
+			switch {
+			case errors.Is(err, errServFail):
+				category = "servfail"
+			case errors.As(err, &ne) && ne.Timeout():
+				category = "timeout"
+			}
+			op := "dns_a"
+			if queryType == dns.TypeAAAA {
+				op = "dns_aaaa"
+			}
+			observe.Record(ctx, "", op, start, 0, category)
+			if category == "invalid_or_denied" || ctx.Err() != nil {
+				return nil, err
+			}
+			transient = err
+			continue
 		}
 		addresses = append(addresses, result...)
+	}
+	if len(addresses) == 0 && transient != nil {
+		return nil, transient
 	}
 	return addresses, nil
 }
@@ -46,6 +80,9 @@ func (r DNS) lookupType(ctx context.Context, name string, queryType uint16, allo
 			dns.CanonicalName(response.Question[0].Name) != name || response.Question[0].Qtype != queryType ||
 			response.Question[0].Qclass != dns.ClassINET {
 			return nil, errors.New("invalid origin DNS response")
+		}
+		if response.Rcode == dns.RcodeServerFailure {
+			return nil, errServFail
 		}
 		if response.Rcode != dns.RcodeSuccess {
 			return nil, fmt.Errorf("origin DNS response code %d", response.Rcode)

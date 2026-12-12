@@ -2,8 +2,8 @@ package accounting
 
 import (
 	"context"
+	"github.com/Wraplink/edge-proxy/internal/observe"
 	"io"
-	"log"
 	"net"
 	"time"
 )
@@ -67,18 +67,19 @@ func Run(ctx context.Context, window *Window, peer net.Addr, interrupt func(), t
 	defer stop()
 	finish, err := window.Start(ctx, peer, cancel)
 	if err != nil {
-		final, end := context.WithTimeout(context.Background(), 5*time.Second)
+		observe.Failed()
+		final, end := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer end()
 		_ = window.Close(final)
 		return err
 	}
 	defer finish()
+	observe.Active(1)
+	defer observe.Active(-1)
 	defer func() {
-		final, end := context.WithTimeout(context.Background(), 5*time.Second)
+		final, end := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer end()
-		if err := window.Report(final, true); err != nil {
-			log.Print("proxy session close report failed")
-		}
+		_ = window.Report(final, true)
 	}()
 	flushDone := make(chan struct{})
 	go func() {
@@ -107,13 +108,13 @@ func Run(ctx context.Context, window *Window, peer net.Addr, interrupt func(), t
 	cancel()
 	<-flushDone
 	for i := 0; i < 3; i++ {
-		final, end := context.WithTimeout(context.Background(), 5*time.Second)
+		final, end := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		err := window.Close(final)
 		end()
 		if err == nil {
 			return transferErr
 		}
 	}
-	log.Print("proxy usage settlement failed; reservation requires reconciliation")
+
 	return transferErr
 }
