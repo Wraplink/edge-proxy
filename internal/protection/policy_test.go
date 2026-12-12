@@ -70,7 +70,25 @@ func TestDistribution(t *testing.T) {
 	if n.activate(t.Context(), damaged, time.Now(), false) == nil || Current() != before {
 		t.Fatal("replaced known good")
 	}
-	restart := node{path: n.path, ttl: time.Minute, feedTTL: time.Hour}
+	// A valid new artifact followed by invalid settings must leave both
+	// the committed manifest and its artifact restartable.
+	next := m
+	next.Generation++
+	next.Settings = &Settings{Enabled: true, Modes: map[string]Mode{"invalid": {}}}
+	next.SHA256 = Digest([]byte("other.test\n"))
+	next.Artifact++
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("other.test\n")) }))
+	defer bad.Close()
+	n.endpoint = bad.URL
+	if n.activate(t.Context(), next, time.Now(), false) == nil || Current() != before {
+		t.Fatal("invalid settings activated")
+	}
+	saved, err := readBounded(n.path+"/manifest", 2<<20)
+	var c cache
+	if err != nil || len(saved) <= 64 || json.Unmarshal(saved[64:], &c) != nil || c.Manifest.Generation != 1 {
+		t.Fatal("lost cache")
+	}
+	restart := node{slot: c.Slot, path: n.path, ttl: time.Minute, feedTTL: time.Hour}
 	if err := restart.activate(t.Context(), m, time.Now(), true); err != nil || !Current().Check("gaming", "blocked.test").Deny {
 		t.Fatal("restart", err)
 	}

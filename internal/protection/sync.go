@@ -26,6 +26,8 @@ type manifest struct {
 	Checked    time.Time `json:"checked_at"`
 }
 type node struct {
+	slot                          bool
+	stage                         string
 	apply                         func() error
 	endpoint, key, kind, id, path string
 	ttl, feedTTL                  time.Duration
@@ -63,6 +65,7 @@ func (n *node) request(ctx context.Context, path string, body []byte, limit int6
 }
 
 func (n *node) activate(ctx context.Context, m manifest, at time.Time, offline bool) error {
+	n.stage = "manifest_validation"
 	if m.Schema != 1 || m.Settings == nil || m.Generation < 1 || m.Generation < n.last.Generation || at.After(time.Now().Add(time.Minute)) {
 		return ErrInvalid
 	}
@@ -72,6 +75,7 @@ func (n *node) activate(ctx context.Context, m manifest, at time.Time, offline b
 	if m.Checked.After(time.Now().Add(time.Minute)) {
 		return ErrInvalid
 	}
+	slot := n.slot
 	idx := n.index
 	if !m.Settings.Enabled && (idx == nil || m.SHA256 != n.last.SHA256) {
 		// A disable must succeed even when a feed cannot be read.
@@ -84,24 +88,29 @@ func (n *node) activate(ctx context.Context, m manifest, at time.Time, offline b
 	} else if idx == nil || n.last.SHA256 != m.SHA256 {
 		var data []byte
 		var e error
+		n.stage = "artifact_download"
 		if offline {
-			data, e = readBounded(n.path+"/domains", MaxBytes)
+			data, e = readBounded(filepath.Join(n.path, slotName(slot)), MaxBytes)
 		} else {
 			data, e = n.request(ctx, fmt.Sprintf("?artifact=%d", m.Artifact), nil, MaxBytes)
 		}
 		if e != nil {
 			return e
 		}
+		n.stage = "artifact_validation"
 		idx, e = Load(data, m.SHA256)
 		if e != nil {
 			return e
 		}
 		if !offline && n.path != "" {
-			if e = write(n.path, "domains", data); e != nil {
+			slot = !slot
+			n.stage = "artifact_cache"
+			if e = write(n.path, slotName(slot), data); e != nil {
 				return e
 			}
 		}
 	}
+	n.stage = "policy_activation"
 	var snap *Snapshot
 	if m.Generation == n.last.Generation && Current() != nil {
 		snap = Current().snap
@@ -114,20 +123,30 @@ func (n *node) activate(ctx context.Context, m manifest, at time.Time, offline b
 	}
 	next := &State{snap: snap, until: at.Add(n.ttl), sourceUntil: m.Checked.Add(n.feedTTL)}
 	if !offline && n.path != "" {
-		b, _ := json.Marshal(cache{m, at})
+		b, _ := json.Marshal(cache{m, at, slot})
 		if err := write(n.path, "manifest", append([]byte(Digest(b)), b...)); err != nil {
 			return err
 		}
 	}
+	n.slot = slot
 	n.last = m
 	n.index = idx
 	current.Store(next)
 	return nil
 }
 
+// Write the inactive slot first. The atomic manifest rename commits the pair.
+func slotName(second bool) string {
+	if second {
+		return "domains.next"
+	}
+	return "domains"
+}
+
 type cache struct {
 	Manifest manifest
 	At       time.Time
+	Slot     bool
 }
 
 func readBounded(path string, max int64) ([]byte, error) {
@@ -164,6 +183,7 @@ func write(dir, name string, b []byte) error {
 	return os.Rename(f.Name(), filepath.Join(dir, name))
 }
 func (n *node) poll(ctx context.Context) error {
+	n.stage = "manifest_download"
 	b, e := n.request(ctx, "", nil, 2<<20)
 	if e != nil {
 		return e
@@ -177,6 +197,7 @@ func (n *node) poll(ctx context.Context) error {
 	if e = n.activate(ctx, m, time.Now(), false); e != nil {
 		return e
 	}
+	n.stage = "dataplane"
 	if n.apply != nil {
 		if err := n.apply(); err != nil {
 			return err
@@ -189,6 +210,7 @@ func (n *node) poll(ctx context.Context) error {
 		}
 	}
 	ack, _ := json.Marshal(Ack{1, n.kind, n.id, m.Generation, m.SHA256, blocked.Load(), mapped.Load(), ready})
+	n.stage = "acknowledgment"
 	_, e = n.request(ctx, "/ack", ack, 1024)
 	return e
 }
@@ -227,6 +249,7 @@ func Start(ctx context.Context, kind, id, base, key string, hooks ...func() erro
 		b, e := readBounded(n.path+"/manifest", 2<<20)
 		var c cache
 		if e == nil && len(b) > 64 && Digest(b[64:]) == string(b[:64]) && json.Unmarshal(b[64:], &c) == nil {
+			n.slot = c.Slot
 			_ = n.activate(ctx, c.Manifest, c.At, true)
 		}
 	}
@@ -235,11 +258,16 @@ func Start(ctx context.Context, kind, id, base, key string, hooks ...func() erro
 		for ctx.Err() == nil {
 			delay := 30 * time.Second
 			if e := n.poll(ctx); e != nil {
-				slog.Warn("content protection synchronization failed", "kind", kind)
+				slog.Warn("content protection synchronization failed", "kind", kind, "stage", n.stage, "generation", n.last.Generation)
 				delay = retry
 				retry = min(retry*2, time.Minute)
 			} else {
 				retry = time.Second
+				age := int64(-1)
+				if !n.last.Checked.IsZero() {
+					age = int64(time.Since(n.last.Checked).Seconds())
+				}
+				slog.Info("content protection totals", "kind", kind, "generation", n.last.Generation, "source_age_seconds", age, "adult", adultHits.Load(), "custom", customHits.Load(), "blocked", blocked.Load(), "restricted", mapped.Load(), "lookups", lookups.Load(), "lookup_ns", lookupTime.Load())
 			}
 			select {
 			case <-ctx.Done():

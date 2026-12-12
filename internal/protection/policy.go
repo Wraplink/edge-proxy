@@ -68,7 +68,7 @@ type Result struct {
 }
 
 var current atomic.Pointer[State]
-var blocked, mapped atomic.Int64
+var blocked, mapped, adultHits, customHits, lookups, lookupTime atomic.Int64
 
 func Current() *State { return current.Load() }
 func (s *State) Active(mode string) bool {
@@ -85,7 +85,9 @@ func (s *State) Check(mode, raw string) Result {
 	if !s.Active(mode) {
 		return Result{}
 	}
-	if s.snap == nil || time.Now().After(s.until) {
+	start := time.Now()
+	defer func() { lookupTime.Add(time.Since(start).Nanoseconds()); lookups.Add(1) }()
+	if s.snap == nil || start.After(s.until) {
 		return Result{Deny: true, Unavailable: true}
 	}
 	r := s.snap.modes[mode]
@@ -99,7 +101,14 @@ func (s *State) Check(mode, raw string) Result {
 	if e != nil {
 		return Result{Deny: true}
 	}
-	if s.snap.classify(r, n) != Pass || strict(r.options, n) {
+	reason := s.snap.classify(r, n)
+	switch reason {
+	case Adult:
+		adultHits.Add(1)
+	case CustomDeny:
+		customHits.Add(1)
+	}
+	if reason != Pass || strict(r.options, n) {
 		return Result{Deny: true}
 	}
 	target := provider(r.options, n)
