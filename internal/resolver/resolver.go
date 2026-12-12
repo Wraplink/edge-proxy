@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Wraplink/edge-proxy/internal/protection"
 	"net"
 	"net/netip"
 	"slices"
@@ -17,6 +18,9 @@ import (
 type Lookup interface {
 	Lookup(context.Context, string, func(string) bool) ([]netip.Addr, error)
 }
+
+var ErrContentDenied = errors.New("content policy denied destination")
+
 type Dialer struct {
 	Policy          func() *policy.Engine
 	Resolver        Lookup
@@ -81,6 +85,12 @@ func (d Dialer) dialWith(ctx context.Context, network, address string, dial func
 	ctx, cancel := context.WithTimeout(ctx, d.Timeout)
 	defer cancel()
 	engine := d.Policy()
+	state := protection.Current()
+	decision := state.Check("proxy", host)
+	protection.Record(decision)
+	if decision.Deny {
+		return nil, ErrContentDenied
+	}
 	var ips []netip.Addr
 	var names []string
 	if literal, err := netip.ParseAddr(host); err == nil {
@@ -100,18 +110,36 @@ func (d Dialer) dialWith(ctx context.Context, network, address string, dial func
 		if err != nil || rule.Action == policy.Rejected {
 			return nil, errors.New("destination denied")
 		}
-		if rule.Action == policy.SpecificIP {
+		if decision.Target != "" {
+			name = decision.Target
+			names = append(names, name)
+			rule, err = engine.Evaluate(name)
+			if err != nil || rule.Action == policy.Rejected || slices.Contains(d.BlockedHosts, name) {
+				return nil, errors.New("restricted destination denied")
+			}
+		}
+		if rule.Action == policy.SpecificIP && decision.Target == "" {
 			ip, err := netip.ParseAddr(rule.IP)
 			if err != nil {
 				return nil, err
 			}
 			ips = []netip.Addr{ip}
 		} else {
+			aliasDenied := false
 			ips, err = d.Resolver.Lookup(ctx, name, func(alias string) bool {
+				a := state.Check("proxy", alias)
+				if a.Deny || a.Target != "" {
+					aliasDenied = true
+					return false
+				}
 				names = append(names, alias)
 				rule, err := engine.Evaluate(alias)
 				return err == nil && rule.Action != policy.Rejected && !slices.Contains(d.BlockedHosts, alias)
 			})
+			if aliasDenied {
+				protection.Record(protection.Result{Deny: true})
+				return nil, ErrContentDenied
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -146,15 +174,26 @@ func (d Dialer) dialWith(ctx context.Context, network, address string, dial func
 		if err == nil {
 			valid := func() bool {
 				current := d.Policy()
+				active := protection.Current()
+				check := active.Check("proxy", host)
+				if check.Deny || check.Target != decision.Target {
+					return false
+				}
 				if current == nil || current.BlocksIP(ip) {
 					return false
 				}
-				for _, name := range names {
+				for i, name := range names {
+					if i > 0 {
+						r := active.Check("proxy", name)
+						if r.Deny || r.Target != "" {
+							return false
+						}
+					}
 					rule, err := current.Evaluate(name)
 					if err != nil || rule.Action == policy.Rejected {
 						return false
 					}
-					if rule.Action == policy.SpecificIP {
+					if rule.Action == policy.SpecificIP && !(i == 0 && decision.Target != "") {
 						approved, err := netip.ParseAddr(rule.IP)
 						if err != nil || approved.Unmap() != ip.Unmap() {
 							return false

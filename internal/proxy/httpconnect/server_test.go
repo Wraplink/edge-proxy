@@ -78,7 +78,7 @@ func TestPlainHTTPWithCurl(t *testing.T) {
 	if err != nil {
 		t.Skip("curl unavailable")
 	}
-	var allowed atomic.Bool
+	var allowed, testRevocation atomic.Bool
 	var settledUp, settledDown atomic.Int64
 	var lastID atomic.Int64
 	var originCalls atomic.Int64
@@ -116,10 +116,15 @@ func TestPlainHTTPWithCurl(t *testing.T) {
 				w.WriteHeader(401)
 				return
 			}
+			// Only the idle tunnel should reach the intentionally rejected renewal.
+			lifetime := time.Minute
+			if testRevocation.Load() {
+				lifetime = 4 * time.Second
+			}
 			_ = json.NewEncoder(w).Encode(auth.Grant{
 				UserID: "user", CredentialID: "ip-binding", SubscriptionID: "subscription",
 				TunnelID: fmt.Sprintf("tunnel-%d", lastID.Add(1)), Ticket: "secret", Allowed: true,
-				ExpiresAt: time.Now().Add(4 * time.Second),
+				ExpiresAt: time.Now().Add(lifetime),
 			})
 		case "renew":
 			w.WriteHeader(401)
@@ -215,6 +220,7 @@ func TestPlainHTTPWithCurl(t *testing.T) {
 		t.Fatalf("plaintext credentials returned %s", code)
 	}
 
+	testRevocation.Store(true)
 	client, err := net.Dial("tcp", strings.TrimPrefix(server.URL, "http://"))
 	if err != nil {
 		t.Fatal(err)

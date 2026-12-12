@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/Wraplink/edge-proxy/internal/accounting"
 	"github.com/Wraplink/edge-proxy/internal/observe"
+	"github.com/Wraplink/edge-proxy/internal/protection"
 	"log"
 	"net"
 	"net/http"
@@ -130,6 +131,9 @@ func run() error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if err := protection.Start(ctx, "proxy", c.NodeID, os.Getenv("EDGE_PROXY_BACKEND_URL"), os.Getenv("EDGE_PROXY_NETWORK_CONTROL_KEY")); err != nil {
+		return err
+	}
 	var current func() *policy.Engine
 	if base := os.Getenv("EDGE_PROXY_BACKEND_URL"); base != "" {
 		store := &policy.Store{}
@@ -377,7 +381,7 @@ func run() error {
 				}
 				w.WriteHeader(http.StatusNoContent)
 			case r.URL.Path == "/health/ready":
-				if ctx.Err() != nil || current() == nil || (certificates != nil && time.Until(certificates.ExpiresAt()) <= 0) || (production && time.Since(time.Unix(lastRegistration.Load(), 0)) > 45*time.Second) {
+				if !protection.Current().Ready("proxy") || ctx.Err() != nil || current() == nil || (certificates != nil && time.Until(certificates.ExpiresAt()) <= 0) || (production && time.Since(time.Unix(lastRegistration.Load(), 0)) > 45*time.Second) {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}

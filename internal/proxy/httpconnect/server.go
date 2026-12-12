@@ -3,9 +3,11 @@ package httpconnect
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"github.com/Wraplink/edge-proxy/internal/accounting"
 	"github.com/Wraplink/edge-proxy/internal/auth"
 	"github.com/Wraplink/edge-proxy/internal/observe"
+	"github.com/Wraplink/edge-proxy/internal/resolver"
 	"io"
 	"net"
 	"net/http"
@@ -105,7 +107,7 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	upstream, err := s.dial(ctx, target)
 	if err != nil {
-		proxyError(w, "Destination unavailable", 502)
+		proxyError(w, "Destination unavailable", dialStatus(err))
 		return
 	}
 	defer upstream.Close()
@@ -183,9 +185,15 @@ func (s Server) dial(ctx context.Context, target string) (net.Conn, error) {
 	status := 0
 	if err != nil {
 		category = observe.Category(err)
-		status = 502
+		status = dialStatus(err)
 		observe.Failed()
 	}
 	observe.Record(ctx, "", "upstream", start, status, category)
 	return conn, err
+}
+func dialStatus(err error) int {
+	if errors.Is(err, resolver.ErrContentDenied) {
+		return http.StatusForbidden
+	}
+	return http.StatusBadGateway
 }
