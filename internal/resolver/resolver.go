@@ -205,6 +205,7 @@ func watchPolicy(conn net.Conn, allowed func() bool) net.Conn {
 				return
 			case <-ticker.C:
 				if !allowed() {
+					observe.TunnelEnd("POLICY_VIOLATION")
 					wrapped.Close()
 					return
 				}

@@ -123,7 +123,7 @@ func (c Client) Reconciled(ctx context.Context, id string) (bool, error) {
 type SessionReport struct {
 	Protocol                           string `json:"protocol,omitempty"`
 	SessionID, ReservationID, ClientIP string
-	ConnectedAt                        time.Time
+	ConnectedAt, LastActivityAt        time.Time
 	UploadBytes, DownloadBytes         int64
 	Closed                             bool
 }

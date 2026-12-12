@@ -131,3 +131,11 @@ func Backend(ctx context.Context, node, op string, start time.Time, status int, 
 	}
 	Record(ctx, node, op, start, status, category)
 }
+
+// TunnelEnd records bounded categories without attaching a target or client IP.
+func TunnelEnd(reason string) {
+	metrics.Add("tunnel_end_"+reason, 1)
+	if permit("tunnel_end_" + reason) {
+		slog.Info("connection ended", "scope", "tunnel", "reason", reason)
+	}
+}

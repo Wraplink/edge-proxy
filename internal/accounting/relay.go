@@ -38,6 +38,13 @@ func Relay(ctx context.Context, window *Window, client, upstream net.Conn, clien
 		done := make(chan struct{}, 2)
 		copyHalf := func(dst net.Conn, src io.Reader, upload bool) {
 			_, err := io.Copy(window.Writer(ctx, dst, upload), src)
+			if ctx.Err() == nil {
+				if observe.Category(err) == "timeout" {
+					observe.TunnelEnd("TRANSPORT_TIMEOUT")
+				} else if !upload && err == nil {
+					observe.TunnelEnd("UPSTREAM_CLOSED")
+				}
+			}
 			if err != nil {
 				client.Close()
 				upstream.Close()
