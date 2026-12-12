@@ -45,7 +45,7 @@ func (s Server) forward(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	}
 	upstream, err := s.dial(ctx, net.JoinHostPort(r.URL.Hostname(), port))
 	if err != nil {
-		proxyError(w, "Destination unavailable", http.StatusBadGateway)
+		proxyError(w, "Destination unavailable", dialStatus(err))
 		return
 	}
 	defer upstream.Close()
