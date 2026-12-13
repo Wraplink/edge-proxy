@@ -112,7 +112,9 @@ func TestPlainHTTPWithCurl(t *testing.T) {
 		case "authenticate":
 			var request map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&request)
-			if !allowed.Load() || request["client_ip"] != "127.0.0.1" || request["username"] != "" {
+			byIP := request["client_ip"] == "127.0.0.1" && request["username"] == ""
+			byPassword := request["client_ip"] == "" && request["username"] == "u" && request["password"] == "p"
+			if !allowed.Load() || (!byIP && !byPassword) {
 				w.WriteHeader(401)
 				return
 			}
@@ -237,7 +239,39 @@ func TestPlainHTTPWithCurl(t *testing.T) {
 	if _, err := reader.ReadByte(); err != io.EOF {
 		t.Fatalf("revoked tunnel did not close: %v", err)
 	}
-	if settledUp.Load() <= int64(len("streamed-data")) || settledDown.Load() <= int64(len(payload)) || originCalls.Load() != 2 {
+	allowed.Store(true)
+	passwordProxy := proxyServer
+	passwordProxy.AllowPlaintextCredentials = true
+	passwordProxy.Authorize = backend.Validate
+	authServer := httptest.NewServer(passwordProxy)
+	defer authServer.Close()
+	out, err := exec.CommandContext(ctx, curl, "-fsS", "--max-time", "8", "--noproxy", "", "--proxy", authServer.URL, "--proxy-user", "u:p", "http://origin.example").Output()
+	if err != nil || string(out) != payload {
+		t.Fatalf("authenticated forward failed: %v", err)
+	}
+	if settledUp.Load() <= int64(len("streamed-data")) || settledDown.Load() <= int64(len(payload)) || originCalls.Load() != 3 {
 		t.Fatalf("usage or request count invalid: %d/%d (%d requests)", settledUp.Load(), settledDown.Load(), originCalls.Load())
+	}
+}
+
+func TestBasicNeverFallsBackToIP(t *testing.T) {
+	s := Server{
+		Context: t.Context(), HandshakeTimeout: time.Second, Plaintext: true,
+		AllowPlaintextCredentials: true, Accounting: &accounting.Client{},
+		AuthorizeIP: func(context.Context, net.Addr) (auth.Grant, error) {
+			t.Fatal("unexpected IP fallback")
+			return auth.Grant{}, nil
+		},
+		Renew: func(context.Context, string, string) (auth.Grant, error) { panic("unexpected renewal") },
+		Dial: func(context.Context, string) (net.Conn, error) { panic("unexpected dial") },
+	}
+	for _, values := range [][]string{{"Basic dTpw"}, {"Basic !!!"}, {"Basic dTpw", "Basic dTpw"}} {
+		r := httptest.NewRequest("CONNECT", "example.com:443", nil)
+		r.Header["Proxy-Authorization"] = values
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != 407 || w.Header().Get("Proxy-Authenticate") != "Basic realm=\"WrapLink\"" || r.Header.Get("Proxy-Authorization") != "" {
+			t.Fatalf("expected sanitized Basic challenge, got %d", w.Code)
+		}
 	}
 }

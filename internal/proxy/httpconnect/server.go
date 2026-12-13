@@ -63,7 +63,7 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.Authorize != nil {
 			grant, err = s.Authorize(ctx, user, pass)
 			authenticated = err == nil && grant.Allowed && grant.ExpiresAt.After(time.Now())
-		} else {
+		} else if s.Authenticate != nil {
 			authenticated = s.Authenticate(ctx, user, pass)
 		}
 	}
