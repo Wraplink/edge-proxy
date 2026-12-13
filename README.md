@@ -128,3 +128,11 @@ The optional listener is disabled unless `EDGE_PROXY_HTTP_ENABLED=true` and `EDG
 
 For the opt-in plaintext SOCKS5 TCP listener and client settings, see the
 [standard proxy compatibility guide](docs/standard-proxy-compatibility.md).
+
+The HTTP overlay keeps IP authorization enabled. To explicitly accept Basic
+credentials on this unencrypted listener set `EDGE_PROXY_HTTP_CREDENTIALS_ENABLED=true`
+in .env and recreate the service with the HTTP overlay. Prefer HTTPS CONNECT
+for passwords. With the default false setting, remove credentials and authorize
+the public IP. A supplied Proxy-Authorization header
+is rejected with 403 on an IP-only HTTP listener. A password-enabled listener
+challenges failed authentication with 407.

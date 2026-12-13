@@ -18,9 +18,14 @@ func TestPlainSOCKS5Configuration(t *testing.T) {
 	if config, err := load(); err != nil || config.PlainSOCKSListen != "127.0.0.1:1081" {
 		t.Fatalf("wrong plaintext SOCKS5 default: %+v %v", config, err)
 	}
-	if config, err := load(); err != nil || config.PlainSOCKSCredentials || config.UDPFirst != 0 {
+	if config, err := load(); err != nil || config.PlainHTTPCredentials || config.PlainSOCKSCredentials || config.UDPFirst != 0 {
 		t.Fatalf("plaintext credentials and UDP must default off: %+v %v", config, err)
 	}
+	env["EDGE_PROXY_HTTP_CREDENTIALS_ENABLED"] = "true"
+	if config, err := load(); err != nil || !config.PlainHTTPCredentials || config.PlainSOCKSCredentials {
+		t.Fatal("HTTP credential opt-in must be independent of SOCKS5")
+	}
+	delete(env, "EDGE_PROXY_HTTP_CREDENTIALS_ENABLED")
 	env["EDGE_PROXY_SOCKS5_CREDENTIALS_ENABLED"] = "true"
 	if config, err := load(); err != nil || !config.PlainSOCKSCredentials {
 		t.Fatalf("plaintext credential opt-in not honored: %+v %v", config, err)
