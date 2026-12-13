@@ -106,7 +106,7 @@ Generate dedicated proxy credentials in the user dashboard. Test HTTPS CONNECT w
 curl --proxy "https://$HOST:8443" --proxy-user 'YOUR_PROXY_USERNAME' https://example.com/
 ```
 
-SOCKS5 also requires TLS to the proxy; ordinary plaintext socks5:// clients are incompatible without a local TLS wrapper. Test with a TLS-capable SOCKS5 client. Do not disable certificate validation.
+The default SOCKS5 listener on 1080 requires TLS. For plaintext clients, see the [optional TCP listener and profile settings](docs/standard-proxy-compatibility.md#v2ray-and-xray-profiles). Test with a TLS-capable SOCKS5 client. Do not disable certificate validation.
 
 Confirm Backend registration, fresh policies, online sessions, admin disconnect, denied invalid/revoked credentials, blocked domains, and actual upload/download accounting. Test limited, unlimited and expired subscriptions with dedicated test accounts; unlimited still reports usage. Proxy mode allows public domains by default except applicable administrative blocks. Verify shared quota with other modes before public admission.
 
