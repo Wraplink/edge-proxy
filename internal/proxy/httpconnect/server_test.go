@@ -183,11 +183,16 @@ func TestPlainHTTPWithCurl(t *testing.T) {
 		},
 	}
 	var handlers sync.WaitGroup
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handlers.Add(1)
-		defer handlers.Done()
-		proxyServer.ServeHTTP(w, r)
-	}))
+	// Hijacked requests may still be settling usage after httptest.Server.Close.
+	// Wait for both listeners before restoring the shared control transport.
+	startProxy := func(handler Server) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handlers.Add(1)
+			defer handlers.Done()
+			handler.ServeHTTP(w, r)
+		}))
+	}
+	server := startProxy(proxyServer)
 	defer func() {
 		cancel()
 		server.Close()
@@ -243,7 +248,7 @@ func TestPlainHTTPWithCurl(t *testing.T) {
 	passwordProxy := proxyServer
 	passwordProxy.AllowPlaintextCredentials = true
 	passwordProxy.Authorize = backend.Validate
-	authServer := httptest.NewServer(passwordProxy)
+	authServer := startProxy(passwordProxy)
 	defer authServer.Close()
 	out, err := exec.CommandContext(ctx, curl, "-fsS", "--max-time", "8", "--noproxy", "", "--proxy", authServer.URL, "--proxy-user", "u:p", "http://origin.example").Output()
 	if err != nil || string(out) != payload {
