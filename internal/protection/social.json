@@ -1,0 +1,266 @@
+{
+  "version": 1,
+  "category": "Social Networks and Messaging Applications",
+  "updated": "2026-12-18T00:00:00Z",
+  "source": "WrapLink curated application domains, https://core.telegram.org/resources/cidr.txt for Telegram IPs",
+  "signatures": [
+    "domain and subdomains",
+    "dedicated IP prefix"
+  ],
+  "apps": [
+    {
+      "id": "telegram",
+      "name": "Telegram",
+      "domains": [
+        "telegram.org",
+        "telegram.me",
+        "t.me",
+        "telegram.dog",
+        "telegra.ph",
+        "tdesktop.com",
+        "telegram-cdn.org",
+        "cdn-telegram.org",
+        "tx.me",
+        "telesco.pe"
+      ],
+      "prefixes": [
+        "91.108.56.0/22",
+        "91.108.4.0/22",
+        "91.108.8.0/22",
+        "91.108.16.0/22",
+        "91.108.12.0/22",
+        "149.154.160.0/20",
+        "91.105.192.0/23",
+        "91.108.20.0/22",
+        "185.76.151.0/24",
+        "2001:b28:f23d::/48",
+        "2001:b28:f23f::/48",
+        "2001:67c:4e8::/48",
+        "2001:b28:f23c::/48",
+        "2a0a:f280::/32"
+      ]
+    },
+    {
+      "id": "instagram",
+      "name": "Instagram",
+      "domains": [
+        "instagram.com",
+        "cdninstagram.com",
+        "instagr.am",
+        "ig.me"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "whatsapp",
+      "name": "WhatsApp",
+      "domains": [
+        "whatsapp.com",
+        "whatsapp.net",
+        "wa.me"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "facebook",
+      "name": "Facebook",
+      "domains": [
+        "facebook.com",
+        "facebook.net",
+        "fb.com",
+        "fb.me"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "messenger",
+      "name": "Facebook Messenger",
+      "domains": [
+        "messenger.com",
+        "m.me"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "x",
+      "name": "X (Twitter)",
+      "domains": [
+        "x.com",
+        "twitter.com",
+        "t.co",
+        "twimg.com"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "tiktok",
+      "name": "TikTok",
+      "domains": [
+        "tiktok.com",
+        "tiktokv.com",
+        "tiktokcdn.com",
+        "musically.com"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "snapchat",
+      "name": "Snapchat",
+      "domains": [
+        "snapchat.com",
+        "sc-cdn.net",
+        "snapkit.com"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "wechat",
+      "name": "WeChat",
+      "domains": [
+        "wechat.com",
+        "weixin.qq.com",
+        "wechatapp.com",
+        "wechatlegal.net"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "discord",
+      "name": "Discord",
+      "domains": [
+        "discord.com",
+        "discord.gg",
+        "discordapp.com",
+        "discordapp.net",
+        "discord.media"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "signal",
+      "name": "Signal",
+      "domains": [
+        "signal.org",
+        "signal.me",
+        "signal.group",
+        "signal.art"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "viber",
+      "name": "Viber",
+      "domains": [
+        "viber.com",
+        "viber.me",
+        "vbcdn.com",
+        "vbcdn.net"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "line",
+      "name": "LINE",
+      "domains": [
+        "line.me",
+        "line-apps.com",
+        "line-scdn.net"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "threads",
+      "name": "Threads",
+      "domains": [
+        "threads.net",
+        "threads.com"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "reddit",
+      "name": "Reddit",
+      "domains": [
+        "reddit.com",
+        "redd.it",
+        "redditmedia.com",
+        "redditstatic.com"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "pinterest",
+      "name": "Pinterest",
+      "domains": [
+        "pinterest.com",
+        "pin.it",
+        "pinimg.com"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "bluesky",
+      "name": "Bluesky",
+      "domains": [
+        "bsky.app",
+        "bsky.social",
+        "bsky.network"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "mastodon",
+      "name": "Mastodon",
+      "domains": [
+        "mastodon.social",
+        "mastodon.online",
+        "joinmastodon.org"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "imo",
+      "name": "IMO",
+      "domains": [
+        "imo.im"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "matrix",
+      "name": "Matrix",
+      "domains": [
+        "matrix.org",
+        "element.io"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "tumblr",
+      "name": "Tumblr",
+      "domains": [
+        "tumblr.com"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "vk",
+      "name": "VK",
+      "domains": [
+        "vk.com",
+        "vk.me",
+        "userapi.com"
+      ],
+      "prefixes": []
+    },
+    {
+      "id": "skype",
+      "name": "Skype",
+      "domains": [
+        "skype.com",
+        "skype.net"
+      ],
+      "prefixes": []
+    }
+  ]
+}

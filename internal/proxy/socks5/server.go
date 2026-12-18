@@ -7,6 +7,7 @@ import (
 	"github.com/Wraplink/edge-proxy/internal/accounting"
 	"github.com/Wraplink/edge-proxy/internal/auth"
 	"github.com/Wraplink/edge-proxy/internal/observe"
+	"github.com/Wraplink/edge-proxy/internal/resolver"
 	"io"
 	"net"
 	"net/netip"
@@ -137,7 +138,11 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 	}
 	observe.Record(ctx, "", "upstream", start, 0, category)
 	if err != nil {
-		reply(c, 1)
+		if errors.Is(err, resolver.ErrContentDenied) {
+			reply(c, 2)
+		} else {
+			reply(c, 1)
+		}
 		return
 	}
 	defer upstream.Close()
