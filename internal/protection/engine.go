@@ -129,6 +129,7 @@ func matches(set map[string]struct{}, name string) bool {
 }
 
 type Mode struct {
+	Social            []string `json:"social,omitempty"`
 	Adult             bool     `json:"adult"`
 	SafeSearch        bool     `json:"safe_search"`
 	YouTube           bool     `json:"youtube"`
@@ -144,6 +145,7 @@ type Settings struct {
 	Modes   map[string]Mode `json:"modes"`
 }
 type rules struct {
+	social      socialRules
 	options     Mode
 	adult       bool
 	allow, deny map[string]struct{}
@@ -169,7 +171,11 @@ func Build(version int64, s Settings, index *Index) (*Snapshot, error) {
 		options := m
 		options.Allow = nil
 		options.Deny = nil
-		r := rules{options, m.Adult, map[string]struct{}{}, map[string]struct{}{}}
+		social, err := compileSocial(m.Social)
+		if err != nil {
+			return nil, err
+		}
+		r := rules{social, options, m.Adult, map[string]struct{}{}, map[string]struct{}{}}
 		for i, list := range [][]string{m.Allow, m.Deny} {
 			for _, raw := range list {
 				name, err := entry(strings.TrimPrefix(raw, "*."))

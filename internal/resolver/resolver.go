@@ -125,19 +125,20 @@ func (d Dialer) dialWith(ctx context.Context, network, address string, dial func
 			}
 			ips = []netip.Addr{ip}
 		} else {
-			aliasDenied := false
+			var aliasDenied protection.Result
 			ips, err = d.Resolver.Lookup(ctx, name, func(alias string) bool {
 				a := state.Check("proxy", alias)
 				if a.Deny || a.Target != "" {
-					aliasDenied = true
+					aliasDenied = a
+					aliasDenied.Deny = true
 					return false
 				}
 				names = append(names, alias)
 				rule, err := engine.Evaluate(alias)
 				return err == nil && rule.Action != policy.Rejected && !slices.Contains(d.BlockedHosts, alias)
 			})
-			if aliasDenied {
-				protection.Record(protection.Result{Deny: true})
+			if aliasDenied.Deny {
+				protection.Record(aliasDenied)
 				return nil, ErrContentDenied
 			}
 			if err != nil {
@@ -151,6 +152,10 @@ func (d Dialer) dialWith(ctx context.Context, network, address string, dial func
 		return nil, errors.New("no destination addresses")
 	}
 	for _, ip := range ips {
+		if hit := state.SocialIP("proxy", ip); hit.Deny {
+			protection.Record(hit)
+			return nil, ErrContentDenied
+		}
 		if engine == nil || engine.BlocksIP(ip) || !Public(ip) || slices.ContainsFunc(d.BlockedNetworks, func(prefix netip.Prefix) bool { return prefix.Contains(ip.Unmap()) }) {
 			return nil, errors.New("non-public destination denied")
 		}
@@ -176,7 +181,7 @@ func (d Dialer) dialWith(ctx context.Context, network, address string, dial func
 				current := d.Policy()
 				active := protection.Current()
 				check := active.Check("proxy", host)
-				if check.Deny || check.Target != decision.Target {
+				if active.SocialIP("proxy", ip).Deny || check.Deny || check.Target != decision.Target {
 					return false
 				}
 				if current == nil || current.BlocksIP(ip) {

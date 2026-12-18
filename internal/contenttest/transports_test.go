@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -25,13 +26,18 @@ import (
 )
 
 // The proxy terminates its own TLS transport only. No origin is contacted.
+type externalDNS struct{}
+
+func (externalDNS) Lookup(context.Context, string, func(string) bool) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("149.154.167.51")}, nil
+}
 func TestPolicyBeforeReservation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			w.WriteHeader(204)
 			return
 		}
-		fmt.Fprint(w, `{"schema":1,"generation":1,"settings":{"enabled":true,"modes":{"proxy":{"deny":["blocked.test"],"strict_numeric":true}}}}`)
+		fmt.Fprint(w, `{"schema":1,"generation":1,"settings":{"enabled":true,"modes":{"proxy":{"social":["telegram"],"deny":["blocked.test"]}}}}`)
 	}))
 	defer server.Close()
 	t.Setenv("WRAPLINK_CONTENT_SYNC", "true")
@@ -51,10 +57,15 @@ func TestPolicyBeforeReservation(t *testing.T) {
 		t.Fatal(e)
 	}
 	d := resolver.Dialer{Policy: func() *policy.Engine { return engine }, Resolver: resolver.DNS{Address: "127.0.0.1:1"}, Timeout: time.Second}
-	for _, host := range []string{"blocked.test:80", "[2001:4860:4860::8888]:443", "8.8.8.8:53"} {
+	for _, host := range []string{"telegram.org:80", "blocked.test:80", "[2001:b28:f23d::1]:443", "149.154.167.51:53"} {
 		if _, e := d.DialUDP(t.Context(), host); !errors.Is(e, resolver.ErrContentDenied) {
 			t.Fatal(host, e)
 		}
+	}
+	external := d
+	external.Resolver = externalDNS{}
+	if _, err := external.DialContext(t.Context(), "unlisted.example.com:443"); !errors.Is(err, resolver.ErrContentDenied) {
+		t.Fatal(err)
 	}
 	accountingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("unexpected accounting request")
@@ -78,7 +89,7 @@ func TestPolicyBeforeReservation(t *testing.T) {
 	for _, tc := range []struct {
 		srv     *httptest.Server
 		request string
-	}{{plain, "GET http://blocked.test/ HTTP/1.1\r\nHost: blocked.test"}, {secure, "CONNECT blocked.test:443 HTTP/1.1\r\nHost: blocked.test:443"}} {
+	}{{plain, "GET http://telegram.org/ HTTP/1.1\r\nHost: telegram.org"}, {secure, "CONNECT telegram.org:443 HTTP/1.1\r\nHost: telegram.org:443"}} {
 		var c net.Conn
 		c, e = net.DialTimeout("tcp", tc.srv.Listener.Addr().String(), time.Second)
 		if e != nil {
@@ -124,7 +135,7 @@ func TestPolicyBeforeReservation(t *testing.T) {
 			packet []byte
 			size   int
 			code   byte
-		}{{[]byte{5, 1, 2}, 2, 2}, {[]byte{1, 1, 'a', 1, 'b'}, 2, 0}, {append(append([]byte{5, 1, 0, 3, 12}, "blocked.test"...), 1, 187), 10, 1}} {
+		}{{[]byte{5, 1, 2}, 2, 2}, {[]byte{1, 1, 'a', 1, 'b'}, 2, 0}, {append(append([]byte{5, 1, 0, 3, 12}, "telegram.org"...), 1, 187), 10, 2}} {
 			if _, e = c.Write(step.packet); e != nil {
 				t.Fatal(e)
 			}

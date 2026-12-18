@@ -9,6 +9,7 @@ import (
 )
 
 type Ack struct {
+	Social          map[string]int64 `json:"social,omitempty"`
 	Schema          int
 	Kind, ID        string
 	Generation      int64
@@ -20,7 +21,7 @@ type Ack struct {
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,128}$`)
 
 func (a Ack) Valid() bool {
-	return a.Schema == 1 && (a.Kind == "dns" || a.Kind == "agent" || a.Kind == "proxy") && idPattern.MatchString(a.ID) && a.Generation > 0 && a.Blocked >= 0 && a.Mapped >= 0
+	return validCounts(a.Social) && a.Schema == 1 && (a.Kind == "dns" || a.Kind == "agent" || a.Kind == "proxy") && idPattern.MatchString(a.ID) && a.Generation > 0 && a.Blocked >= 0 && a.Mapped >= 0
 }
 
 // Exact aliases only. Never change HTTP authority or TLS identity.
@@ -63,6 +64,7 @@ type State struct {
 	sourceUntil time.Time
 }
 type Result struct {
+	Social            string
 	Deny, Unavailable bool
 	Target            string
 }
@@ -95,11 +97,17 @@ func (s *State) Check(mode, raw string) Result {
 		return Result{Deny: true, Unavailable: true}
 	}
 	if ip, e := netip.ParseAddr(raw); e == nil {
+		if hit := s.SocialIP(mode, ip); hit.Deny {
+			return hit
+		}
 		return Result{Deny: r.options.StrictNumeric || r.options.StrictDNS && listed(ip.Unmap().String(), "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "2606:4700:4700::1111", "2001:4860:4860::8888")}
 	}
 	n, e := Normalize(raw)
 	if e != nil {
 		return Result{Deny: true}
+	}
+	if id := r.social.domain(n); id != "" {
+		return Result{Deny: true, Social: mode + ":" + id}
 	}
 	reason := s.snap.classify(r, n)
 	switch reason {
@@ -119,6 +127,9 @@ func (s *State) Check(mode, raw string) Result {
 }
 func Record(r Result) {
 	if r.Deny {
+		if r.Social != "" {
+			recordSocial(r.Social)
+		}
 		blocked.Add(1)
 	} else if r.Target != "" {
 		mapped.Add(1)

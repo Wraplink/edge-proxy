@@ -209,7 +209,7 @@ func (n *node) poll(ctx context.Context) error {
 			ready = false
 		}
 	}
-	ack, _ := json.Marshal(Ack{1, n.kind, n.id, m.Generation, m.SHA256, blocked.Load(), mapped.Load(), ready})
+	ack, _ := json.Marshal(Ack{socialCounts(), 1, n.kind, n.id, m.Generation, m.SHA256, blocked.Load(), mapped.Load(), ready})
 	n.stage = "acknowledgment"
 	_, e = n.request(ctx, "/ack", ack, 1024)
 	return e
