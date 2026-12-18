@@ -158,7 +158,7 @@ Generate test credentials from the user dashboard and test HTTPS CONNECT:
 curl --proxy https://proxy-eu-01.wraplink.ir:8443 --proxy-user YOUR_PROXY_USERNAME https://example.com/
 ```
 
-SOCKS5 requires TLS-capable clients or a local TLS wrapper. Test both protocols, blocked domains, invalid credentials, expired and exhausted plans, unlimited accounting, online sessions, admin disconnect and shared quota before public admission.
+The default SOCKS5 listener on 1080 requires a TLS-capable client or a local TLS wrapper. Plain SOCKS5 uses a separate optional listener on 1081. Test both protocols, blocked domains, invalid credentials, expired and exhausted plans, unlimited accounting, online sessions, admin disconnect and shared quota before public admission.
 
 ## 6. Automatic certificate renewal
 
@@ -194,6 +194,12 @@ The TLS check returns 503 fourteen days before the active chain expires and incl
 Record image revision, node ID, project name and accounting volume before upgrades. Keep Backend compatible. Never use docker compose down -v or delete accounting journals. Preserve uncertain settlements for reconciliation. Use an approved revision and bash scripts/deploy.sh to update. For a registry image set EDGE_PROXY_IMAGE to an approved digest and use bash scripts/deploy.sh --image.
 
 If registration fails, check Backend flags, node token, control key, HTTPS allowlist, TLS trust and logs. If readiness fails, check resolver, policy freshness, TLS permissions and accounting volume. The scratch image has no shell. Do not print unfiltered environment or Compose configuration containing secrets.
+
+## Choose the authentication method
+
+For PS5 and other IP-authorized clients, activate Proxy mode from the same public IP and leave both credential fields empty. Preserve the client source address through ingress. For a roaming client, use a dashboard-issued proxy password over HTTPS CONNECT or TLS SOCKS5. The password path works before IP activation.
+
+Keep both plaintext credential switches false on public networks. If a trusted deployment explicitly requires passwords over a plaintext listener, set only its matching switch in the Compose `.env` and rerun the standalone deploy script with the existing overlays. Reset that switch to false and redeploy to revert. Test the original IP path after either change. See [client profiles](standard-proxy-compatibility.md#v2ray-and-xray-profiles).
 
 ## Upgrade proxy-eu-01 to credential-free HTTP
 

@@ -53,3 +53,21 @@ Numeric destinations are denied by default. Allowlist only narrow administrator-
 Domain rules cover the supplied name and observed CNAMEs. A numeric address has no provable domain identity, and a shared address can serve both allowed and denied names. Use CIDR denies when the entire IP must be inaccessible. Reverse DNS is never used for identity.
 
 Edge Proxy refreshes its policy every 10 seconds, with a request timeout of 10 seconds, and reevaluates active destinations within one second of a successful refresh. A healthy refresh applies a change within 21 seconds. During a control-plane outage, the last policy expires five minutes after the last successful refresh. Active destination connections close within one more second of expiry.
+
+## V2Ray and Xray profiles
+
+Choose the advertised port for the selected node. The following defaults assume the standard Compose mappings.
+
+| Listener | Endpoint | Outbound protocol | Transport | Password support |
+| --- | --- | --- | --- | --- |
+| HTTP | Public IPv4, 8080 | `http` | TCP | HTTP credential switch |
+| HTTPS CONNECT | Certificate hostname, 8443 | `http` | TCP with TLS | Enabled |
+| SOCKS5 | Public IPv4, 1081 | `socks` | TCP | SOCKS5 credential switch |
+| TLS SOCKS5 | Certificate hostname, 1080 | `socks` | TCP with TLS | Enabled |
+
+Import the dashboard export as custom JSON. V2Ray 5.53.0 and Xray 26.11.9 both accept `settings.servers` with a string address and numeric port. V2Ray reports `0 target server` for flat settings. For TLS, match `tlsSettings.serverName` to the certificate hostname and keep certificate verification enabled.
+
+- For an authorized IP, choose **Copy with IP authorization**. Omit the server’s `users` key entirely.
+- For a proxy password, use the dashboard-issued pair in `servers[0].users[0].user` and `pass`. Keep the original password characters and let JSON handle escaping. The core handles HTTP Basic encoding or SOCKS5 negotiation. Never paste the profile into logs or support tickets.
+
+If a plain HTTP listener returns 403 with credentials, check whether it accepts Basic authentication. A 407 with a Basic challenge indicates authorization failed on a password-enabled listener. Check the proxy credentials, active subscription and remaining quota. An invalid password cannot fall back to an authorized IP.
