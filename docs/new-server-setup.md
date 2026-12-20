@@ -195,6 +195,73 @@ Record image revision, node ID, project name and accounting volume before upgrad
 
 If registration fails, check Backend flags, node token, control key, HTTPS allowlist, TLS trust and logs. If readiness fails, check resolver, policy freshness, TLS permissions and accounting volume. The scratch image has no shell. Do not print unfiltered environment or Compose configuration containing secrets.
 
+### TLS startup fails with `permission denied`
+
+Symptom (the service may restart repeatedly):
+
+```text
+open /run/proxy-tls/tls.pem: permission denied
+```
+
+The standalone image runs as UID/GID `10001:10001` (see `Dockerfile`). Compose mounts the host `EDGE_PROXY_TLS_DIR` directory at `/run/proxy-tls:ro`; its default in `.env.example` is `/etc/wraplink/proxy-tls`. The read-only mount is intentional. A certificate copied as root with restrictive permissions or an inaccessible directory can prevent startup even when the certificate itself is valid.
+
+From the existing Edge Proxy checkout, using the deployed Compose project and overlays, inspect the container and actual mount (these commands work while it is restarting):
+
+```sh
+CID=$(docker compose ps -aq edge-proxy)
+docker inspect "$CID" --format 'User={{.Config.User}}'
+docker inspect "$CID" --format '{{range .Mounts}}{{println .Source "->" .Destination "RW=" .RW}}{{end}}'
+```
+
+On the edge host as root, set `TLS_DIR` to the actual mount source reported above:
+
+```sh
+TLS_DIR=/etc/wraplink/proxy-tls
+ls -ldn "$TLS_DIR"
+ls -lan "$TLS_DIR/"
+namei -l "$TLS_DIR/tls.pem"
+```
+
+Expected for the standard deployment (without custom UID/GID mappings):
+
+| Path | Owner:group | Mode |
+| --- | --- | --- |
+| TLS directory | `root:10001` | `0750` |
+| `tls.pem` (certificate chain and private key) | `root:10001` | `0640` |
+| `fullchain.pem` and `privkey.pem` (legacy pair, if present) | `root:10001` | `0640` |
+
+Prefer reinstalling from the validated certificate source with `bash scripts/setup-tls.sh CERT_DIRECTORY TLS_DIRECTORY TLS_HOSTNAME`, using the actual paths and hostname. It validates the chain/key and atomically publishes the bundle with the correct ownership and mode.
+
+If the existing certificate is valid and the problem is only permissions, repair the dedicated directory and regular PEM files in place. First verify that the directory and files are trusted, administrator-controlled paths, not symbolic links; if they are symlinks, reinstall via `setup-tls.sh` into a real directory rather than changing the certificate manager's files. Do not copy private keys into logs.
+
+```sh
+chown root:10001 "$TLS_DIR"
+chmod 0750 "$TLS_DIR"
+for name in tls.pem fullchain.pem privkey.pem; do
+  file="$TLS_DIR/$name"
+  if [ -f "$file" ] && [ ! -L "$file" ]; then
+    chown root:10001 "$file"
+    chmod 0640 "$file"
+  fi
+done
+ls -lan "$TLS_DIR/"
+```
+
+Never make `tls.pem` or `privkey.pem` world-readable, use `chmod 777`, switch the container to root, or make the bind mount writable to fix this issue. If permissions are already correct, inspect directory traversal, ACLs, symlinks and Docker user-namespace/rootless mappings or host security policy before modifying anything else.
+
+Restart the existing node only if needed (a restarting container can also recover on its next attempt), then check startup and TLS/readiness:
+
+```sh
+docker restart "$CID"
+docker logs --since 2m --tail 100 "$CID"
+docker exec "$CID" /edge-proxy healthcheck tls
+docker exec "$CID" /edge-proxy healthcheck ready
+```
+
+A successful load logs `proxy TLS certificate loaded: expires_at=...`. This confirms certificate loading, not Backend registration. If the next error is `backend_nodes_register ... http_status=401` followed by `proxy registration: accounting rejected`, TLS permissions are no longer the blocker. Verify the exact `EDGE_PROXY_NODE_ID` and its distinct `EDGE_PROXY_AUTH_TOKEN` against the corresponding entry in the central `WRAPLINK_PROXY_NODE_TOKENS` JSON map, the actual running Backend environment, and `EDGE_PROXY_BACKEND_URL`. Preserve all other nodes' credentials; do not copy another node's token. See [required node authentication token](#required-node-authentication-token). Recreate the affected service using the original deployment options after environment changes; a restart alone does not reload `.env`. Do not admit traffic until registration and readiness succeed.
+
+For recurrence prevention, use the [automatic renewal hook](#6-automatic-certificate-renewal) or `setup-tls.sh` after each external renewal, not a raw `cp` of PEM files. The current installer and managed Certbot hook already publish `tls.pem` with group `10001` and mode `0640`; reinstall an outdated or custom hook if necessary. After renewal verify the file permissions, TLS health, and loaded expiry. Check backend readiness independently.
+
 ## Upgrade proxy-eu-01 to credential-free HTTP
 
 Apply Backend migrations through at least 129 and deploy Backend first, retaining the existing node tokens. Confirm the migration is clean and the API's Backend Proxy feature is enabled. Deploy the updated dashboard after Backend. Set `public-ipv4: 185.194.191.11` and `http-port: 8080` for `proxy-eu-01` under `network.proxy-nodes` or configure both in Admin Network. Keep `proxy-eu-01.wraplink.ir` for TLS clients. The advertised port must match the listener's registered port.
