@@ -116,6 +116,8 @@ Keep the node ID, Compose project name and proxy-accounting volume stable across
 
 If startup fails, check Backend HTTPS trust and allowlist, node token, control key, resolver reachability, certificate permissions for UID/GID 10001, and accounting volume access. The image is scratch-based; use host tools and the built-in healthcheck rather than expecting a shell inside it.
 
+For `open /run/proxy-tls/tls.pem: permission denied` or a restart loop during TLS startup, follow the [TLS permission recovery guide](docs/new-server-setup.md#tls-startup-fails-with-permission-denied). It covers the host mount, secure permissions for UID/GID 10001, certificate renewal and the separate Backend registration 401 error.
+
 See [Platform deployment and recovery guide](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md) and [authentication contract](docs/backend-authentication.md).
 
 ## Credential-free HTTP proxy
