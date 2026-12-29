@@ -100,15 +100,15 @@ for PORT in 1080 8443; do
 done
 ```
 
-Generate dedicated proxy credentials in the user dashboard. Test HTTPS CONNECT with curl (it prompts for the proxy password):
+Click **Connect** in Proxy mode from the same public network, then test HTTPS CONNECT.
 
 ```sh
-curl --proxy "https://$HOST:8443" --proxy-user 'YOUR_PROXY_USERNAME' https://example.com/
+curl --proxy "https://$HOST:8443" https://example.com/
 ```
 
 SOCKS5 also requires TLS to the proxy; ordinary plaintext socks5:// clients are incompatible without a local TLS wrapper. Test with a TLS-capable SOCKS5 client. Do not disable certificate validation.
 
-Confirm Backend registration, fresh policies, online sessions, admin disconnect, denied invalid/revoked credentials, blocked domains, and actual upload/download accounting. Test limited, unlimited and expired subscriptions with dedicated test accounts; unlimited still reports usage. Proxy mode allows public domains by default except applicable administrative blocks. Verify shared quota with other modes before public admission.
+Confirm Backend registration, fresh policies, online sessions, admin disconnect, denied disconnected clients, blocked domains, and actual upload/download accounting. Test limited, unlimited and expired subscriptions with dedicated test accounts; unlimited still reports usage. Proxy mode allows public domains by default except applicable administrative blocks. Verify shared quota with other modes before public admission.
 
 ### 6. Operations
 
@@ -122,7 +122,7 @@ See [Platform deployment and recovery guide](https://github.com/Wraplink/platfor
 
 ## Credential-free HTTP proxy
 
-With Backend migrations applied through 129 and a registered HTTP-capable node, select **Proxy** and click **Connect** from the console's network. In the console's proxy settings, select **Use** and enter the advertised public IPv4 address and HTTP port (8080 by default). HTTPS destinations use CONNECT through this plaintext listener. TLS SOCKS5 (1080) and HTTPS CONNECT (8443) still accept existing credentials. With IP authorization enabled, they also accept clients that connect without sending credentials.
+With Backend migrations applied through 150 and a registered HTTP-capable node, select **Proxy** and click **Connect** from the console's network. In the console's proxy settings, select **Use** and enter the advertised public IPv4 address and HTTP port (8080 by default). HTTPS destinations use CONNECT through this plaintext listener. TLS SOCKS5 (1080) and HTTPS CONNECT (8443) enforce the same session and peer IP.
 
 The source is the direct TCP peer. Every device that shares an authorized public IP can use the authorization, including other subscribers behind the same carrier NAT. WrapLink rejects a second account's claim to a live IP. Leave the feature disabled on networks where sharing that identity is unacceptable. Plain HTTP sessions expose proxied HTTP traffic and CONNECT destination names between the client and the proxy. Use HTTPS destinations for end-to-end TLS. Standard HTTP Proxy forwards supported TCP traffic. UDP and game connections that ignore the system proxy can take their original route. Verify behavior on an actual console before making a compatibility claim.
 
@@ -130,11 +130,3 @@ The optional listener is disabled unless `EDGE_PROXY_HTTP_ENABLED=true` and `EDG
 
 For the opt-in plaintext SOCKS5 TCP listener and client settings, see the
 [standard proxy compatibility guide](docs/standard-proxy-compatibility.md).
-
-The HTTP overlay keeps IP authorization enabled. To explicitly accept Basic
-credentials on this unencrypted listener set `EDGE_PROXY_HTTP_CREDENTIALS_ENABLED=true`
-in .env and recreate the service with the HTTP overlay. Prefer HTTPS CONNECT
-for passwords. With the default false setting, remove credentials and authorize
-the public IP. A supplied Proxy-Authorization header
-is rejected with 403 on an IP-only HTTP listener. A password-enabled listener
-challenges failed authentication with 407.

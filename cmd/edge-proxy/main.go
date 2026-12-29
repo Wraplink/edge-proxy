@@ -69,8 +69,7 @@ func run() error {
 		return err
 	}
 	production := os.Getenv("EDGE_PROXY_AUTH_TOKEN") != ""
-	var authenticate func(context.Context, string, string) bool
-	var authorize func(context.Context, string, string) (auth.Grant, error)
+
 	var authorizeIP func(context.Context, net.Addr) (auth.Grant, error)
 	var renew func(context.Context, string, string) (auth.Grant, error)
 	var usage *accounting.Client
@@ -88,11 +87,8 @@ func run() error {
 		}
 		tlsConfig = &tls.Config{GetCertificate: certificates.GetCertificate, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
 		backend := auth.Backend{URL: base + "/api/v1/internal/network/proxy/authenticate", NodeID: c.NodeID, Token: token}
-		authorize = backend.Validate
 		renew = backend.Renew
-		if c.IPAuthEnabled {
-			authorizeIP = backend.ValidateIP
-		}
+		authorizeIP = backend.ValidateIP
 		spoolDir := os.Getenv("EDGE_PROXY_USAGE_SPOOL_DIR")
 		if spoolDir == "" {
 			return errors.New("production usage spool directory required")
@@ -107,22 +103,7 @@ func run() error {
 			}
 		}
 	} else {
-		if c.IPAuthEnabled || c.PlainSOCKSListen != "" {
-			return errors.New("IP authorization and plaintext SOCKS5 require a production backend")
-		}
-		// Static credentials are development-only; never bind them publicly.
-		for _, a := range []string{c.SOCKSListen, c.HTTPListen} {
-			h, _, _ := net.SplitHostPort(a)
-			ip, err := netip.ParseAddr(h)
-			if err != nil || !ip.IsLoopback() {
-				return errors.New("development listeners must use loopback")
-			}
-		}
-		a, err := auth.NewStatic(os.Getenv("EDGE_PROXY_DEV_USERNAME"), os.Getenv("EDGE_PROXY_DEV_PASSWORD"))
-		if err != nil {
-			return err
-		}
-		authenticate = a.Authenticate
+		return errors.New("proxy backend authentication is required")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -280,11 +261,10 @@ func run() error {
 		hl = tls.NewListener(hl, tlsConfig.Clone())
 	}
 	limiter := httpconnect.NewRequestLimiter()
-	socks := socks5.Server{AuthorizeIP: authorizeIP, AllowRequest: limiter.Allow, Authenticate: authenticate, Authorize: authorize, Renew: renew, Accounting: usage, Dial: d.DialContext, HandshakeTimeout: c.HandshakeTimeout}
+	socks := socks5.Server{AuthorizeIP: authorizeIP, AllowRequest: limiter.Allow, Renew: renew, Accounting: usage, Dial: d.DialContext, HandshakeTimeout: c.HandshakeTimeout}
 	plainSOCKSHandler := socks
-	plainSOCKSHandler.DisablePassword = !c.PlainSOCKSCredentials
 	plainSOCKSHandler.UDP = udpRelay
-	connect := httpconnect.Server{AuthorizeIP: authorizeIP, AllowRequest: limiter.Allow, Authenticate: authenticate, Authorize: authorize, Renew: renew, Accounting: usage, Dial: d.DialContext, Context: ctx, HandshakeTimeout: c.HandshakeTimeout}
+	connect := httpconnect.Server{AuthorizeIP: authorizeIP, AllowRequest: limiter.Allow, Renew: renew, Accounting: usage, Dial: d.DialContext, Context: ctx, HandshakeTimeout: c.HandshakeTimeout}
 	var httpHandlers sync.WaitGroup
 	var httpGate sync.Mutex
 	httpClosing := false
@@ -308,7 +288,6 @@ func run() error {
 	if plain != nil {
 		spec := connect
 		spec.Plaintext = true
-		spec.AllowPlaintextCredentials = c.PlainHTTPCredentials
 		plainServer = newHTTPServer(spec)
 		listenerCount++
 	}

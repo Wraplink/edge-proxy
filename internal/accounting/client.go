@@ -129,7 +129,7 @@ type SessionReport struct {
 }
 
 func (c Client) RegisterNode(ctx context.Context, region string, capacity, httpPort, plainSOCKSPort int, socksUDP bool) error {
-	input := map[string]any{"region": region, "capacity": capacity}
+	input := map[string]any{"region": region, "capacity": capacity, "session_only": true}
 	if httpPort != 0 {
 		input["http_port"] = httpPort
 	}
@@ -153,8 +153,12 @@ type Command struct {
 func (c Client) PollCommands(ctx context.Context) ([]Command, error) {
 	var out struct {
 		Commands []Command `json:"commands"`
+		Bindings []string  `json:"bindings"`
 	}
 	err := c.call(ctx, "sessions/commands", map[string]any{}, 200, &out)
+	if err == nil && len(out.Bindings) > 0 {
+		err = c.call(ctx, "sessions/applied", map[string]any{"bindings": out.Bindings}, 204, nil)
+	}
 	return out.Commands, err
 }
 func (c Client) Acknowledge(ctx context.Context, id string, success bool) error {

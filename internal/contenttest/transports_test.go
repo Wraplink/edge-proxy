@@ -114,7 +114,7 @@ func TestPolicyBeforeReservation(t *testing.T) {
 		if encrypted {
 			l = tls.NewListener(l, secure.TLS.Clone())
 		}
-		s := socks5.Server{Authenticate: func(context.Context, string, string) bool { return true }, Dial: d.DialContext, HandshakeTimeout: 3 * time.Second}
+		s := socks5.Server{AuthorizeIP: h.AuthorizeIP, Renew: h.Renew, Dial: d.DialContext, HandshakeTimeout: 3 * time.Second}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -135,7 +135,7 @@ func TestPolicyBeforeReservation(t *testing.T) {
 			packet []byte
 			size   int
 			code   byte
-		}{{[]byte{5, 1, 2}, 2, 2}, {[]byte{1, 1, 'a', 1, 'b'}, 2, 0}, {append(append([]byte{5, 1, 0, 3, 12}, "telegram.org"...), 1, 187), 10, 2}} {
+		}{{[]byte{5, 1, 0}, 2, 0}, {append(append([]byte{5, 1, 0, 3, 12}, "telegram.org"...), 1, 187), 10, 2}} {
 			if _, e = c.Write(step.packet); e != nil {
 				t.Fatal(e)
 			}

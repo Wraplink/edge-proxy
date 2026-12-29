@@ -2,7 +2,7 @@ package httpconnect
 
 import (
 	"context"
-	"encoding/base64"
+
 	"errors"
 	"github.com/Wraplink/edge-proxy/internal/accounting"
 	"github.com/Wraplink/edge-proxy/internal/auth"
@@ -12,26 +12,26 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"strings"
+
 	"time"
 )
 
 type Server struct {
-	Accounting                *accounting.Client
-	AuthorizeIP               func(context.Context, net.Addr) (auth.Grant, error)
-	Plaintext                 bool
-	AllowPlaintextCredentials bool
-	AllowRequest              func(netip.Addr) bool
-	Authorize                 func(context.Context, string, string) (auth.Grant, error)
-	Renew                     func(context.Context, string, string) (auth.Grant, error)
-	Authenticate              func(context.Context, string, string) bool
-	Dial                      func(context.Context, string) (net.Conn, error)
-	Context                   context.Context
-	HandshakeTimeout          time.Duration
+	Accounting  *accounting.Client
+	AuthorizeIP func(context.Context, net.Addr) (auth.Grant, error)
+	Plaintext   bool
+
+	AllowRequest func(netip.Addr) bool
+
+	Renew func(context.Context, string, string) (auth.Grant, error)
+
+	Dial             func(context.Context, string) (net.Conn, error)
+	Context          context.Context
+	HandshakeTimeout time.Duration
 }
 
 func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if (s.Authenticate == nil && s.Authorize == nil && s.AuthorizeIP == nil) || ((s.Authorize != nil || s.AuthorizeIP != nil) && s.Renew == nil) || (s.Plaintext && (s.AuthorizeIP == nil || s.Accounting == nil)) || s.Dial == nil || s.Context == nil || s.HandshakeTimeout <= 0 {
+	if s.AuthorizeIP == nil || s.Renew == nil || s.Dial == nil || s.Context == nil || s.HandshakeTimeout <= 0 {
 		proxyError(w, "Unavailable", 503)
 		return
 	}
@@ -51,34 +51,15 @@ func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	credentials := r.Header.Values("Proxy-Authorization")
-	scheme, encoded, ok := strings.Cut(r.Header.Get("Proxy-Authorization"), " ")
-	raw, err := base64.StdEncoding.DecodeString(encoded)
-	user, pass, valid := strings.Cut(string(raw), ":")
-	var grant auth.Grant
-	authenticated := false
-	if len(credentials) == 0 && s.AuthorizeIP != nil && peerErr == nil {
-		grant, err = s.AuthorizeIP(ctx, net.TCPAddrFromAddrPort(netip.AddrPortFrom(peer, 0)))
-		authenticated = err == nil && grant.Allowed && grant.ExpiresAt.After(time.Now())
-	} else if (!s.Plaintext || s.AllowPlaintextCredentials) && len(credentials) == 1 && ok && strings.EqualFold(scheme, "Basic") && err == nil && valid {
-		if s.Authorize != nil {
-			grant, err = s.Authorize(ctx, user, pass)
-			authenticated = err == nil && grant.Allowed && grant.ExpiresAt.After(time.Now())
-		} else if s.Authenticate != nil {
-			authenticated = s.Authenticate(ctx, user, pass)
-		}
-	}
 	r.Header.Del("Proxy-Authorization")
-	clear(raw)
-	user, pass = "", ""
-	if !authenticated {
+	var grant auth.Grant
+	var err error
+	if len(credentials) == 0 && peerErr == nil {
+		grant, err = s.AuthorizeIP(ctx, net.TCPAddrFromAddrPort(netip.AddrPortFrom(peer, 0)))
+	}
+	if err != nil || !grant.Allowed || !grant.ExpiresAt.After(time.Now()) {
 		w.Header().Set("Connection", "close")
-		if !s.Plaintext || s.AllowPlaintextCredentials {
-			w.Header().Set("Proxy-Authenticate", "Basic realm=\"WrapLink\"")
-		}
-		status := http.StatusProxyAuthRequired
-		if s.Plaintext && !s.AllowPlaintextCredentials {
-			status = http.StatusForbidden
-		}
+		status := http.StatusForbidden
 		observe.Record(ctx, node, "authorization", started, status, "denied")
 		proxyError(w, "Proxy authorization required", status)
 		return

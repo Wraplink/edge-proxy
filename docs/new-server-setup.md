@@ -101,7 +101,7 @@ WRAPLINK_PROXY_ENABLED=true
 WRAPLINK_PROXY_NODE_TOKENS='{"proxy-eu-01":"EXISTING_EU_TOKEN","proxy-ca-01":"REPLACE_WITH_CA_NODE_TOKEN"}'
 ```
 
-Replace placeholders with actual secrets. Apply the central environment change by recreating Backend with the existing production Compose project and overlays; validate and reload Nginx after Backend is ready. Ensure the node's actual outbound IP is in the central control API allowlist. Verify configured IDs without printing tokens: `grep '^WRAPLINK_PROXY_NODE_TOKENS=' .env | cut -d= -f2- | tr -d "'" | jq 'keys'` (for the quoted JSON format above). A missing node ID or mismatched token can cause `proxy registration: accounting rejected`. Check Backend logs for the exact HTTP status. The node token is distinct from `EDGE_PROXY_NETWORK_CONTROL_KEY` and user proxy credentials.
+Replace placeholders with actual secrets. Apply the central environment change by recreating Backend with the existing production Compose project and overlays; validate and reload Nginx after Backend is ready. Ensure the node's actual outbound IP is in the central control API allowlist. Verify configured IDs without printing tokens: `grep '^WRAPLINK_PROXY_NODE_TOKENS=' .env | cut -d= -f2- | tr -d "'" | jq 'keys'` (for the quoted JSON format above). A missing node ID or mismatched token can cause `proxy registration: accounting rejected`. Check Backend logs for the exact HTTP status. The node token is distinct from `EDGE_PROXY_NETWORK_CONTROL_KEY`.
 
 Set `EDGE_PROXY_NETWORK_CONTROL_KEY` to the existing central network control key. Set the correct Backend HTTPS base URL and reachable origin resolver. Keep the loopback bind initially. Keep COMPOSE_PROJECT_NAME unique and stable. Never commit secrets.
 
@@ -152,13 +152,13 @@ network:
       https-port: 8443
 ```
 
-Generate test credentials from the user dashboard and test HTTPS CONNECT:
+Connect from the user dashboard on the same network and test HTTPS CONNECT:
 
 ```sh
-curl --proxy https://proxy-eu-01.wraplink.ir:8443 --proxy-user YOUR_PROXY_USERNAME https://example.com/
+curl --proxy https://proxy-eu-01.wraplink.ir:8443 https://example.com/
 ```
 
-SOCKS5 requires TLS-capable clients or a local TLS wrapper. Test both protocols, blocked domains, invalid credentials, expired and exhausted plans, unlimited accounting, online sessions, admin disconnect and shared quota before public admission.
+SOCKS5 requires TLS-capable clients or a local TLS wrapper. Test both protocols, blocked domains, unauthorized peers, expired and exhausted plans, unlimited accounting, online sessions, admin disconnect and shared quota before public admission.
 
 ## 6. Automatic certificate renewal
 

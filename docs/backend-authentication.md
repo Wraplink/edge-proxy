@@ -1,38 +1,11 @@
-# Proxy authentication contract
+# Session authorization
 
-Implemented in the matching WrapLink Backend release. See the [installation guide](../README.md) for deployment prerequisites.
+The edge requires its own node ID, bearer token, verified HTTPS backend, network control key, TLS certificate and durable spool. Registration advertises `session_only: true`. Every two seconds the command poll retrieves pending binding IDs for that node. The edge acknowledges them at `sessions/applied`. This confirms control-plane readiness. The backend remains authoritative and the edge keeps no offline allowlist.
 
-POST /api/v1/internal/network/proxy/authenticate
+For HTTP forwarding, CONNECT, TLS and plain SOCKS5, extract the unmapped IP from the TCP socket. Reject HTTP Proxy-Authorization with 403 and SOCKS requests without method 0 with 0xff. Method 0 is selected only after authorization. UDP associations require the same TCP identity and declared UDP source port.
 
-HTTPS is mandatory. Authorization: Bearer <node-specific token>.
-The backend must verify that the token belongs to the supplied node ID.
+POST under `/api/v1/internal/network/proxy/` to `authenticate` with node_id, client_ip and authorization set to session-ip. The response contains internal user, subscription, binding (credential_id), tunnel and expiring ticket identifiers. Never expose tickets to clients or logs. The API denies unknown fields, mismatched nodes and inactive bindings. Every relay uses the existing reservation, activation, reporting and settlement flow.
 
-Request:
-```json
-{"node_id":"proxy-eu-01","username":"proxy-user","password":"dedicated-secret"}
-```
+The grant expires within 60 seconds or at plan expiry, whichever is earlier. Renewal occurs halfway through the remaining lease or after 20 seconds, whichever comes first. A rejected renewal closes the stream. An unavailable backend can add up to five seconds of request timeout, bounded by lease expiry. New requests fail closed. Keep clocks synchronized. An edge restart drops sockets and rechecks the backend on reconnect.
 
-Successful response:
-```json
-{"allowed":true,"user_id":"user-uuid","credential_id":"credential-uuid","subscription_id":"subscription-uuid","tunnel_id":"tunnel-uuid","ticket":"opaque-ticket","expires_at":"2027-01-01T00:00:00Z"}
-```
-
-Backend requirements:
-- Dedicated revocable random proxy credentials, not website passwords.
-- Store only secure credential hashes; never log credential secrets.
-- Check account status, active subscription, proxy entitlement and remaining bandwidth.
-- Rate-limit failed authentication by node and credential identity.
-- Return generic denial for invalid credentials or inactive entitlements.
-- Bind node credentials to proxy-specific permissions.
-- Grant expiration must not exceed subscription expiration.
-- Use Cache-Control: no-store.
-
-Edge requirements:
-- Fail closed on network errors, invalid responses and expired grants.
-- Never fall back to static credentials in production.
-- Carry grant identity into the tunnel lifecycle and accounting.
-- Enforce expiration and revocation for established tunnels before production.
-- Protect client-facing credentials with encrypted transport.
-- Do not expose public listeners until these requirements are implemented.
-
-The edge validates the grant, requires a tunnel ID and ticket, and renews using POST /api/v1/internal/network/proxy/renew with node_id, tunnel_id and ticket. Renewal returns a grant with a rotating ticket. The matching release implements reservation activation, settlement and durable accounting; production admission still requires the Platform release gate.
+Apply Backend migration 150 and release all backends before starting the new edge. Drain and firewall old listeners first. Keep ingress closed during rollback to any password-capable release.

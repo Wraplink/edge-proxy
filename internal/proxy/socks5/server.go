@@ -18,13 +18,12 @@ import (
 )
 
 type Server struct {
-	DisablePassword  bool
-	Accounting       *accounting.Client
-	AuthorizeIP      func(context.Context, net.Addr) (auth.Grant, error)
-	AllowRequest     func(netip.Addr) bool
-	Authorize        func(context.Context, string, string) (auth.Grant, error)
-	Renew            func(context.Context, string, string) (auth.Grant, error)
-	Authenticate     func(context.Context, string, string) bool
+	Accounting   *accounting.Client
+	AuthorizeIP  func(context.Context, net.Addr) (auth.Grant, error)
+	AllowRequest func(netip.Addr) bool
+
+	Renew func(context.Context, string, string) (auth.Grant, error)
+
 	Dial             func(context.Context, string) (net.Conn, error)
 	HandshakeTimeout time.Duration
 	UDP              *UDPRelay
@@ -37,7 +36,7 @@ func reply(c net.Conn, code byte) error {
 
 func (s Server) Handle(ctx context.Context, c net.Conn) {
 	defer c.Close()
-	if (s.Authenticate == nil && s.Authorize == nil) || (s.Authorize != nil && s.Renew == nil) || s.Dial == nil || s.HandshakeTimeout <= 0 {
+	if s.AuthorizeIP == nil || s.Renew == nil || s.Dial == nil || s.HandshakeTimeout <= 0 {
 		return
 	}
 	if s.AllowRequest != nil {
@@ -65,40 +64,20 @@ func (s Server) Handle(ctx context.Context, c net.Conn) {
 	if _, err := io.ReadFull(c, methods); err != nil {
 		return
 	}
-	hasPassword := !s.DisablePassword && slices.Contains(methods, byte(2))
-	useIP := !hasPassword && s.AuthorizeIP != nil && slices.Contains(methods, byte(0))
-	var grant auth.Grant
-	var ok bool
-	switch {
-	case hasPassword:
-		if _, err := c.Write([]byte{5, 2}); err != nil {
-			return
-		}
-		grant, ok = s.password(handshake, c)
-		if !ok {
-			c.Write([]byte{1, 1})
-			return
-		}
-		if _, err := c.Write([]byte{1, 0}); err != nil {
-			return
-		}
-	case useIP:
-		var err error
-		grant, err = s.AuthorizeIP(handshake, c.RemoteAddr())
-		ok = err == nil && grant.Allowed && grant.ExpiresAt.After(time.Now())
-		if !ok {
-			c.Write([]byte{5, 255})
-			return
-		}
-		if _, err := c.Write([]byte{5, 0}); err != nil {
-			return
-		}
-	default:
+	if !slices.Contains(methods, byte(0)) {
 		c.Write([]byte{5, 255})
 		return
 	}
+	grant, err := s.AuthorizeIP(handshake, c.RemoteAddr())
+	if err != nil || !grant.Allowed || !grant.ExpiresAt.After(time.Now()) {
+		c.Write([]byte{5, 255})
+		return
+	}
+	if _, err := c.Write([]byte{5, 0}); err != nil {
+		return
+	}
 	ticket := auth.NewTicket(grant)
-	if ok && !grant.ExpiresAt.IsZero() {
+	{
 		var end context.CancelFunc
 		ctx, end = auth.Maintain(ctx, grant, func(renew context.Context) (auth.Grant, error) { return ticket.Renew(renew, s.Renew) })
 		defer end()
@@ -194,30 +173,6 @@ func readAddress(reader io.Reader, kind byte) (string, uint16, error) {
 		return "", 0, errors.New("invalid SOCKS domain")
 	}
 	return host, binary.BigEndian.Uint16(raw[size : size+2]), nil
-}
-
-func (s Server) password(ctx context.Context, c net.Conn) (auth.Grant, bool) {
-	var h [2]byte
-	if _, err := io.ReadFull(c, h[:]); err != nil || h[0] != 1 || h[1] == 0 {
-		return auth.Grant{}, false
-	}
-	user := make([]byte, int(h[1]))
-	if _, err := io.ReadFull(c, user); err != nil {
-		return auth.Grant{}, false
-	}
-	if _, err := io.ReadFull(c, h[:1]); err != nil || h[0] == 0 {
-		return auth.Grant{}, false
-	}
-	pass := make([]byte, int(h[0]))
-	defer clear(pass)
-	if _, err := io.ReadFull(c, pass); err != nil {
-		return auth.Grant{}, false
-	}
-	if s.Authorize != nil {
-		grant, err := s.Authorize(ctx, string(user), string(pass))
-		return grant, err == nil && grant.Allowed && grant.ExpiresAt.After(time.Now())
-	}
-	return auth.Grant{}, s.Authenticate(ctx, string(user), string(pass))
 }
 
 func relay(a, b net.Conn) {
