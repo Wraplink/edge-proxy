@@ -11,7 +11,7 @@ docker compose -f compose.yml -f compose.prod.yml exec postgres psql -U wraplink
 openssl rand -hex 32
 ```
 
-Require compatible Backend and migrations through at least 129, dirty=false. Follow the [release gate](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md) before production admission. Add to the central private .env, preserving existing node tokens:
+Require compatible Backend and migrations through 150, dirty=false. Follow the [release gate](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md) before production admission. Add to the central private .env, preserving existing node tokens:
 
 ```dotenv
 WRAPLINK_PROXY_ENABLED=true
@@ -152,13 +152,13 @@ network:
       https-port: 8443
 ```
 
-Connect from the user dashboard on the same network and test HTTPS CONNECT:
+Select the node and HTTPS in Proxy mode on the same network, click Connect and test HTTPS CONNECT:
 
 ```sh
 curl --proxy https://proxy-eu-01.wraplink.ir:8443 https://example.com/
 ```
 
-SOCKS5 requires TLS-capable clients or a local TLS wrapper. Test both protocols, blocked domains, unauthorized peers, expired and exhausted plans, unlimited accounting, online sessions, admin disconnect and shared quota before public admission.
+Disconnect and select TLS SOCKS5 before testing port 1080 with a TLS-capable client or a verified local TLS wrapper. Test both protocols, blocked domains, unauthorized peers, expired and exhausted plans, unlimited accounting, online sessions, admin disconnect and shared quota before public admission.
 
 ## 6. Automatic certificate renewal
 
@@ -187,7 +187,7 @@ Monitor `/health/tls` on the container-local health listener or run:
 docker compose exec -T edge-proxy /edge-proxy healthcheck tls
 ```
 
-The TLS check returns 503 fourteen days before the active chain expires and includes the expiry timestamp in its response header. The ordinary readiness check fails once the active chain has expired. Use the service logs to investigate rejected replacements. Rollback to a pre-reload image requires refreshing its legacy PEM files with the current validated certificate and key in the mounted directory before restarting it.
+The TLS check returns 503 fourteen days before the active chain expires and includes the expiry timestamp in its response header. The ordinary readiness check fails once the active chain has expired. Use the service logs to investigate rejected replacements. Use only approved session-only rollback images with current validated TLS material.
 
 ## 7. Upgrade and troubleshooting
 
@@ -264,7 +264,7 @@ For recurrence prevention, use the [automatic renewal hook](#6-automatic-certifi
 
 ## Upgrade proxy-eu-01 to credential-free HTTP
 
-Apply Backend migrations through at least 129 and deploy Backend first, retaining the existing node tokens. Confirm the migration is clean and the API's Backend Proxy feature is enabled. Deploy the updated dashboard after Backend. Set `public-ipv4: 185.194.191.11` and `http-port: 8080` for `proxy-eu-01` under `network.proxy-nodes` or configure both in Admin Network. Keep `proxy-eu-01.wraplink.ir` for TLS clients. The advertised port must match the listener's registered port.
+Apply Backend migrations through 150 and deploy Backend first, retaining the existing node tokens. Confirm the migration is clean and the API's Backend Proxy feature is enabled. Drain and fence every proxy listener before migration. Deploy the updated dashboard after all session-only nodes register. Remove the four obsolete credential settings listed in the [README](../README.md#credential-free-http-proxy). Set `public-ipv4: 185.194.191.11` and `http-port: 8080` for `proxy-eu-01` under `network.proxy-nodes` or configure both in Admin Network. Keep `proxy-eu-01.wraplink.ir` for TLS clients. The advertised port must match the listener's registered port.
 
 Replace any legacy certificate hook that recreates the container with the [automatic renewal hook](#6-automatic-certificate-renewal) after upgrading to a release with TLS reload support.
 
@@ -285,7 +285,7 @@ docker compose -f compose.yml -f compose.http.yml exec edge-proxy /edge-proxy he
 
 Set `EDGE_PROXY_HTTP_BIND_IP=185.194.191.11` in the private .env only if that address is assigned to this host and the Docker ingress preserves the client's source IP. For NATed deployments, use the actual local ingress address. Never accept connections through a forwarding hop that collapses the clients to one source address. For IPv6, first verify native, source-preserving IPv6 ingress with a separate address and client. Docker's IPv6-to-IPv4 userland forwarding can hide the source.
 
-Apply the site's firewall policy before running the public deployment. Allow only the intended ingress interfaces and address families, and test rules against Docker's published-port forwarding chain. Initially fence TCP 8080 to staging source addresses. Keep TCP 1080/8443 unchanged. Deny egress to private, link-local, metadata and infrastructure networks, including public control-plane addresses. Allow Backend HTTPS and the configured resolver for the process's control traffic. Set `EDGE_PROXY_BLOCKED_NETWORKS` to public infrastructure CIDRs that clients must never reach. The outbound proxy dialer rejects those CIDRs without affecting Backend API calls.
+Apply the site's firewall policy before running the public deployment. Allow only the intended ingress interfaces and address families, and test rules against Docker's published-port forwarding chain. Initially restrict all enabled proxy ports, including TLS listeners, to approved staging clients. Deny egress to private, link-local, metadata and infrastructure networks, including public control-plane addresses. Allow Backend HTTPS and the configured resolver for the process's control traffic. Set `EDGE_PROXY_BLOCKED_NETWORKS` to public infrastructure CIDRs that clients must never reach. The outbound proxy dialer rejects those CIDRs without affecting Backend API calls.
 
 ```sh
 cd /opt/wraplink/edge-proxy
@@ -293,21 +293,22 @@ bash scripts/deploy.sh --http
 docker compose -f compose.yml -f compose.http.yml ps edge-proxy
 ```
 
-From an unapproved client network, both of these must fail with a proxy 403. Select **Proxy** and click **Connect** from that network, then repeat. Test **Disconnect** with a transfer in progress and repeat both commands after the lease is revoked.
+From an unapproved client network, both of these must fail with a proxy 403. Select **Proxy**, this node and HTTP, then click **Connect** from that network, then repeat. Test **Disconnect** with a transfer in progress and repeat both commands after the lease is revoked.
 
 ```sh
 curl --noproxy '' --proxy http://185.194.191.11:8080 https://example.com
 curl --noproxy '' --proxy http://185.194.191.11:8080 http://example.com
 ```
 
-During rollback, close public TCP 8080 and recreate only Edge Proxy. Keep the upgraded Backend running during the rollback so it can accept outstanding settlements. Keep the same Compose project and volume. Never use `docker compose down -v`.
+During rollback, restrict all proxy ports on both IP families. Keep the upgraded Backend running for outstanding settlements. Preserve the Compose project, node ID, TLS directory and accounting volume. Never use `docker compose down -v`. Do not restore the pre-upgrade environment or binary. Stop here if there is no verified session-only fallback.
 
-```sh
+```bash
 cd /opt/wraplink/edge-proxy
-cp -p .env.before-proxy-http .env
-git switch --detach "$(cat .revision.before-proxy-http)"
-bash scripts/deploy.sh
-docker compose exec edge-proxy /edge-proxy healthcheck ready
+docker compose stop -t 35 edge-proxy
+export EDGE_PROXY_IMAGE="${APPROVED_SESSION_ONLY_IMAGE:?Require an independently verified session-only digest}"
+[[ "$EDGE_PROXY_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || exit 1
+bash scripts/deploy.sh --image
+docker compose exec -T edge-proxy /edge-proxy healthcheck ready
 ```
 
-If reverting Backend too, first stop plaintext ingress on every node, wait for the in-flight usage reports and inspect accounting reconciliation, then use the central rollback instructions for the deployed schema version. Migration 126’s down migration revokes IP-only identities and retains their accounting and session history. The standalone edge rollout only recreates the Proxy service. Leave `edge-eu-02` and its deployment untouched.
+Keep migration 150 and ingress restrictions until fresh credential-free smoke tests, disconnected denial and accounting checks pass. Never serve with a password-capable listener.

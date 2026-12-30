@@ -8,7 +8,7 @@ For a clean server, follow the [complete installation guide](docs/new-server-set
 
 ### 1. Prepare the central platform
 
-Before admitting traffic, follow the [Platform release and migration runbook](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md). Merging code does not upgrade production. Backend must be compatible and migrated through 125 (or a compatible later version). Complete the legacy drain/fence and strict shared-quota rollout before production admission.
+Before admitting traffic, follow the [Platform release and migration runbook](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md). Merging code does not upgrade production. Backend must be compatible and migrated through 150 with the node and protocol binding constraint. Complete the legacy drain/fence and strict shared-quota rollout before production admission.
 
 Choose a unique node ID (example: proxy-fra-01), region, public hostname and outbound IP. Generate a distinct node secret with `openssl rand -hex 32`. On Backend, enable WRAPLINK_PROXY_ENABLED and WRAPLINK_NETWORK_SESSIONS_ENABLED; add the node ID and secret to the existing WRAPLINK_PROXY_NODE_TOKENS JSON map without removing other nodes. Obtain the existing network control key from the secret store. Add the node's actual outbound IPv4 to EDGE_AGENT_ALLOWED_IPS if using the Platform control API HTTPS allowlist. Apply central configuration using the normal approved deployment procedure.
 

@@ -43,8 +43,7 @@ On a physical PS5, enter the node's public IPv4 and HTTP port under Proxy Server
 
 ## Rollout and rollback
 
-Apply Backend migrations through 150, verify the migration state is clean, and deploy Backend first. Migration 129 adds destination CIDR restrictions. Roll out Edge Proxy, then Platform and Web. Preserve the node ID, project name, TLS directory and accounting volume. If rolling back Edge Proxy, explicitly disable plaintext SOCKS5 and UDP and fence their ports first. Keep the updated Backend available while pending reports settle. Rollback migrations 128 and 127 remove capability metadata. The UDP history constraint is retained on rollback to preserve existing UDP session records. Withdraw new binaries that report the capability before reverting Backend.
-
+Apply Backend migrations through 150, verify the migration state is clean, and deploy Backend first. Migration 129 adds destination CIDR restrictions. Roll out Edge Proxy, then Platform and Web. Preserve the node ID, project name, TLS directory and accounting volume. Before rollback, fence every listener and reconcile pending reports with the updated Backend. Keep schema 150 and use only a verified session-only image. If none is available, leave the service stopped.
 
 ## Destination policy
 
