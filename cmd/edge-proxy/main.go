@@ -70,7 +70,7 @@ func run() error {
 	}
 	production := os.Getenv("EDGE_PROXY_AUTH_TOKEN") != ""
 
-	var authorizeIP func(context.Context, net.Addr) (auth.Grant, error)
+	var backend auth.Backend
 	var renew func(context.Context, string, string) (auth.Grant, error)
 	var usage *accounting.Client
 	var tlsConfig *tls.Config
@@ -86,9 +86,9 @@ func run() error {
 			return err
 		}
 		tlsConfig = &tls.Config{GetCertificate: certificates.GetCertificate, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
-		backend := auth.Backend{URL: base + "/api/v1/internal/network/proxy/authenticate", NodeID: c.NodeID, Token: token}
+		backend = auth.Backend{URL: base + "/api/v1/internal/network/proxy/authenticate", NodeID: c.NodeID, Token: token}
 		renew = backend.Renew
-		authorizeIP = backend.ValidateIP
+
 		spoolDir := os.Getenv("EDGE_PROXY_USAGE_SPOOL_DIR")
 		if spoolDir == "" {
 			return errors.New("production usage spool directory required")
@@ -261,10 +261,11 @@ func run() error {
 		hl = tls.NewListener(hl, tlsConfig.Clone())
 	}
 	limiter := httpconnect.NewRequestLimiter()
-	socks := socks5.Server{AuthorizeIP: authorizeIP, AllowRequest: limiter.Allow, Renew: renew, Accounting: usage, Dial: d.DialContext, HandshakeTimeout: c.HandshakeTimeout}
+	socks := socks5.Server{AuthorizeIP: backend.ForListener("tls").ValidateIP, AllowRequest: limiter.Allow, Renew: renew, Accounting: usage, Dial: d.DialContext, HandshakeTimeout: c.HandshakeTimeout}
 	plainSOCKSHandler := socks
+	plainSOCKSHandler.AuthorizeIP = backend.ForListener("plain").ValidateIP
 	plainSOCKSHandler.UDP = udpRelay
-	connect := httpconnect.Server{AuthorizeIP: authorizeIP, AllowRequest: limiter.Allow, Renew: renew, Accounting: usage, Dial: d.DialContext, Context: ctx, HandshakeTimeout: c.HandshakeTimeout}
+	connect := httpconnect.Server{AuthorizeIP: backend.ForListener("https").ValidateIP, AllowRequest: limiter.Allow, Renew: renew, Accounting: usage, Dial: d.DialContext, Context: ctx, HandshakeTimeout: c.HandshakeTimeout}
 	var httpHandlers sync.WaitGroup
 	var httpGate sync.Mutex
 	httpClosing := false
@@ -287,6 +288,7 @@ func run() error {
 	var plainServer *http.Server
 	if plain != nil {
 		spec := connect
+		spec.AuthorizeIP = backend.ForListener("http").ValidateIP
 		spec.Plaintext = true
 		plainServer = newHTTPServer(spec)
 		listenerCount++
