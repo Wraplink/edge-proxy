@@ -17,6 +17,7 @@ import (
 
 type Backend struct {
 	URL, NodeID, Token string
+	listener           string
 }
 type Grant struct {
 	UserID         string    `json:"user_id"`
@@ -28,16 +29,8 @@ type Grant struct {
 	ExpiresAt      time.Time `json:"expires_at"`
 }
 
-func (b Backend) Validate(ctx context.Context, user, password string) (Grant, error) {
-	if len(user) == 0 || len(user) > 255 || len(password) == 0 || len(password) > 255 {
-		return Grant{}, errors.New("invalid credentials")
-	}
-	grant, err := b.grant(ctx, b.URL, map[string]string{"node_id": b.NodeID, "username": user, "password": password})
-	if err == nil && (grant.Ticket == "" || grant.TunnelID == "") {
-		return Grant{}, errors.New("missing proxy tunnel ticket")
-	}
-	return grant, err
-}
+// ForListener binds a copy to a server-selected transport, never a client header.
+func (b Backend) ForListener(listener string) Backend { b.listener = listener; return b }
 
 // ValidateIP uses the TCP peer address observed by this node.
 func (b Backend) ValidateIP(ctx context.Context, address net.Addr) (Grant, error) {
@@ -45,7 +38,7 @@ func (b Backend) ValidateIP(ctx context.Context, address net.Addr) (Grant, error
 	if err != nil {
 		return Grant{}, err
 	}
-	grant, err := b.grant(ctx, b.URL, map[string]string{"node_id": b.NodeID, "client_ip": ip.String()})
+	grant, err := b.grant(ctx, b.URL, map[string]string{"node_id": b.NodeID, "client_ip": ip.String(), "authorization": "session-ip", "listener": b.listener})
 	if err == nil && (grant.Ticket == "" || grant.TunnelID == "") {
 		return Grant{}, errors.New("missing proxy tunnel ticket")
 	}
@@ -116,8 +109,4 @@ func (b Backend) grant(ctx context.Context, endpoint string, input map[string]st
 		return Grant{}, errors.New("access denied")
 	}
 	return grant, nil
-}
-func (b Backend) Authenticate(ctx context.Context, user, password string) bool {
-	_, err := b.Validate(ctx, user, password)
-	return err == nil
 }

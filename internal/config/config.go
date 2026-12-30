@@ -16,12 +16,12 @@ type Config struct {
 	MaxConnections                                      int
 	PlainHTTPListen, PlainSOCKSListen                   string
 	PlainSOCKSPort                                      int
-	PlainHTTPCredentials, PlainSOCKSCredentials         bool
-	HTTPPort                                            int
-	IPAuthEnabled                                       bool
-	UDPBind, UDPAdvertise                               netip.Addr
-	UDPFirst, UDPLast                                   uint16
-	LiteralNetworks                                     []netip.Prefix
+
+	HTTPPort              int
+	IPAuthEnabled         bool
+	UDPBind, UDPAdvertise netip.Addr
+	UDPFirst, UDPLast     uint16
+	LiteralNetworks       []netip.Prefix
 }
 
 func Load() (Config, error) { return Parse(os.Getenv) }
@@ -42,8 +42,8 @@ func Parse(get func(string) string) (Config, error) {
 	if err != nil {
 		return c, fmt.Errorf("invalid EDGE_PROXY_HTTP_ENABLED")
 	}
-	c.IPAuthEnabled, err = strconv.ParseBool(value("EDGE_PROXY_IP_AUTH_ENABLED", "false"))
-	if err != nil || (httpEnabled && !c.IPAuthEnabled) {
+	c.IPAuthEnabled, err = strconv.ParseBool(value("EDGE_PROXY_IP_AUTH_ENABLED", "true"))
+	if err != nil || !c.IPAuthEnabled {
 		return c, fmt.Errorf("HTTP proxy requires IP authorization")
 	}
 	if httpEnabled {
@@ -59,14 +59,6 @@ func Parse(get func(string) string) (Config, error) {
 		}
 	}
 
-	c.PlainHTTPCredentials, err = strconv.ParseBool(value("EDGE_PROXY_HTTP_CREDENTIALS_ENABLED", "false"))
-	if err != nil {
-		return c, fmt.Errorf("invalid EDGE_PROXY_HTTP_CREDENTIALS_ENABLED")
-	}
-	c.PlainSOCKSCredentials, err = strconv.ParseBool(value("EDGE_PROXY_SOCKS5_CREDENTIALS_ENABLED", "false"))
-	if err != nil {
-		return c, fmt.Errorf("invalid EDGE_PROXY_SOCKS5_CREDENTIALS_ENABLED")
-	}
 	socksEnabled, err := strconv.ParseBool(value("EDGE_PROXY_SOCKS5_ENABLED", "false"))
 	if err != nil {
 		return c, fmt.Errorf("invalid EDGE_PROXY_SOCKS5_ENABLED")

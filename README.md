@@ -8,7 +8,7 @@ For a clean server, follow the [complete installation guide](docs/new-server-set
 
 ### 1. Prepare the central platform
 
-Before admitting traffic, follow the [Platform release and migration runbook](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md). Merging code does not upgrade production. Backend must be compatible and migrated through 125 (or a compatible later version). Complete the legacy drain/fence and strict shared-quota rollout before production admission.
+Before admitting traffic, follow the [Platform release and migration runbook](https://github.com/Wraplink/platform/blob/main/docs/edge-proxy.md). Merging code does not upgrade production. Backend must be compatible and migrated through 150 with the node and protocol binding constraint. Complete the legacy drain/fence and strict shared-quota rollout before production admission.
 
 Choose a unique node ID (example: proxy-fra-01), region, public hostname and outbound IP. Generate a distinct node secret with `openssl rand -hex 32`. On Backend, enable WRAPLINK_PROXY_ENABLED and WRAPLINK_NETWORK_SESSIONS_ENABLED; add the node ID and secret to the existing WRAPLINK_PROXY_NODE_TOKENS JSON map without removing other nodes. Obtain the existing network control key from the secret store. Add the node's actual outbound IPv4 to EDGE_AGENT_ALLOWED_IPS if using the Platform control API HTTPS allowlist. Apply central configuration using the normal approved deployment procedure.
 
@@ -100,15 +100,15 @@ for PORT in 1080 8443; do
 done
 ```
 
-Generate dedicated proxy credentials in the user dashboard. Test HTTPS CONNECT with curl (it prompts for the proxy password):
+Select HTTPS on the target node and click **Connect** in Proxy mode from the same public network, then test HTTPS CONNECT.
 
 ```sh
-curl --proxy "https://$HOST:8443" --proxy-user 'YOUR_PROXY_USERNAME' https://example.com/
+curl --proxy "https://$HOST:8443" https://example.com/
 ```
 
 SOCKS5 also requires TLS to the proxy; ordinary plaintext socks5:// clients are incompatible without a local TLS wrapper. Test with a TLS-capable SOCKS5 client. Do not disable certificate validation.
 
-Confirm Backend registration, fresh policies, online sessions, admin disconnect, denied invalid/revoked credentials, blocked domains, and actual upload/download accounting. Test limited, unlimited and expired subscriptions with dedicated test accounts; unlimited still reports usage. Proxy mode allows public domains by default except applicable administrative blocks. Verify shared quota with other modes before public admission.
+Confirm Backend registration, fresh policies, online sessions, admin disconnect, denied disconnected clients, blocked domains, and actual upload/download accounting. Test limited, unlimited and expired subscriptions with dedicated test accounts; unlimited still reports usage. Proxy mode allows public domains by default except applicable administrative blocks. Verify shared quota with other modes before public admission.
 
 ### 6. Operations
 
@@ -122,19 +122,11 @@ See [Platform deployment and recovery guide](https://github.com/Wraplink/platfor
 
 ## Credential-free HTTP proxy
 
-With Backend migrations applied through 129 and a registered HTTP-capable node, select **Proxy** and click **Connect** from the console's network. In the console's proxy settings, select **Use** and enter the advertised public IPv4 address and HTTP port (8080 by default). HTTPS destinations use CONNECT through this plaintext listener. TLS SOCKS5 (1080) and HTTPS CONNECT (8443) still accept existing credentials. With IP authorization enabled, they also accept clients that connect without sending credentials.
+With Backend migrations applied through 150 and a registered HTTP-capable node, select **Proxy**, choose the node and plain HTTP, and click **Connect** from the console's network. In the console's proxy settings, select **Use** and enter the advertised public IPv4 address and HTTP port (8080 by default). HTTPS destinations use CONNECT through this plaintext listener. To use TLS SOCKS5 (1080) or HTTPS CONNECT (8443), disconnect, select that listener and connect again.
 
 The source is the direct TCP peer. Every device that shares an authorized public IP can use the authorization, including other subscribers behind the same carrier NAT. WrapLink rejects a second account's claim to a live IP. Leave the feature disabled on networks where sharing that identity is unacceptable. Plain HTTP sessions expose proxied HTTP traffic and CONNECT destination names between the client and the proxy. Use HTTPS destinations for end-to-end TLS. Standard HTTP Proxy forwards supported TCP traffic. UDP and game connections that ignore the system proxy can take their original route. Verify behavior on an actual console before making a compatibility claim.
 
-The optional listener is disabled unless `EDGE_PROXY_HTTP_ENABLED=true` and `EDGE_PROXY_IP_AUTH_ENABLED=true`. `EDGE_PROXY_PLAIN_HTTP_LISTEN` controls the standalone address (loopback by default). `EDGE_PROXY_HTTP_PORT` defaults to 8080. `EDGE_PROXY_HTTP_LISTEN` remains the secure listener setting. Compose enables the plaintext listener with `bash scripts/deploy.sh --http`; add `--image` to pull the configured image. See the [installation and upgrade procedure](docs/new-server-setup.md).
+Plain HTTP requires `EDGE_PROXY_HTTP_ENABLED=true`. The base Compose service enforces `EDGE_PROXY_IP_AUTH_ENABLED=true` for every listener, including TLS-only deployments. Direct binary startup rejects false. Remove `EDGE_PROXY_DEV_USERNAME`, `EDGE_PROXY_DEV_PASSWORD`, `EDGE_PROXY_HTTP_CREDENTIALS_ENABLED` and `EDGE_PROXY_SOCKS5_CREDENTIALS_ENABLED` from old environment files. Keep the node token and control key. `EDGE_PROXY_PLAIN_HTTP_LISTEN` controls the standalone address (loopback by default). `EDGE_PROXY_HTTP_PORT` defaults to 8080. `EDGE_PROXY_HTTP_LISTEN` remains the secure listener setting. Compose enables the plaintext listener with `bash scripts/deploy.sh --http`; add `--image` to pull the configured image. See the [installation and upgrade procedure](docs/new-server-setup.md).
 
 For the opt-in plaintext SOCKS5 TCP listener and client settings, see the
 [standard proxy compatibility guide](docs/standard-proxy-compatibility.md).
-
-The HTTP overlay keeps IP authorization enabled. To explicitly accept Basic
-credentials on this unencrypted listener set `EDGE_PROXY_HTTP_CREDENTIALS_ENABLED=true`
-in .env and recreate the service with the HTTP overlay. Prefer HTTPS CONNECT
-for passwords. With the default false setting, remove credentials and authorize
-the public IP. A supplied Proxy-Authorization header
-is rejected with 403 on an IP-only HTTP listener. A password-enabled listener
-challenges failed authentication with 407.
