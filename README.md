@@ -100,7 +100,7 @@ for PORT in 1080 8443; do
 done
 ```
 
-Click **Connect** in Proxy mode from the same public network, then test HTTPS CONNECT.
+Select HTTPS on the target node and click **Connect** in Proxy mode from the same public network, then test HTTPS CONNECT.
 
 ```sh
 curl --proxy "https://$HOST:8443" https://example.com/
@@ -122,7 +122,7 @@ See [Platform deployment and recovery guide](https://github.com/Wraplink/platfor
 
 ## Credential-free HTTP proxy
 
-With Backend migrations applied through 150 and a registered HTTP-capable node, select **Proxy** and click **Connect** from the console's network. In the console's proxy settings, select **Use** and enter the advertised public IPv4 address and HTTP port (8080 by default). HTTPS destinations use CONNECT through this plaintext listener. TLS SOCKS5 (1080) and HTTPS CONNECT (8443) enforce the same session and peer IP.
+With Backend migrations applied through 150 and a registered HTTP-capable node, select **Proxy**, choose the node and plain HTTP, and click **Connect** from the console's network. In the console's proxy settings, select **Use** and enter the advertised public IPv4 address and HTTP port (8080 by default). HTTPS destinations use CONNECT through this plaintext listener. To use TLS SOCKS5 (1080) or HTTPS CONNECT (8443), disconnect, select that listener and connect again.
 
 The source is the direct TCP peer. Every device that shares an authorized public IP can use the authorization, including other subscribers behind the same carrier NAT. WrapLink rejects a second account's claim to a live IP. Leave the feature disabled on networks where sharing that identity is unacceptable. Plain HTTP sessions expose proxied HTTP traffic and CONNECT destination names between the client and the proxy. Use HTTPS destinations for end-to-end TLS. Standard HTTP Proxy forwards supported TCP traffic. UDP and game connections that ignore the system proxy can take their original route. Verify behavior on an actual console before making a compatibility claim.
 
