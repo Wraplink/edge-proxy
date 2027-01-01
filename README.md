@@ -130,3 +130,7 @@ Plain HTTP requires `EDGE_PROXY_HTTP_ENABLED=true`. The base Compose service enf
 
 For the opt-in plaintext SOCKS5 TCP listener and client settings, see the
 [standard proxy compatibility guide](docs/standard-proxy-compatibility.md).
+
+## Administrative lifecycle
+
+Backend schema 152 sends administrative revisions with authenticated command polls. A disable interrupts registered relays, suppresses binding acknowledgments and revokes Backend tickets. Relay reports also recheck authorization every five seconds. Keep normal registration and settlement running. A same-region replacement needs a configured compatible endpoint, capacity and a fresh binding acknowledgment. Clients must reconnect to its address. Authentication remains session-only. No username or password fallback is supported.

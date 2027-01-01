@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,6 +52,9 @@ func (c Client) call(ctx context.Context, path string, input map[string]any, sta
 	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(c.BaseURL, "/")+"/api/v1/internal/network/proxy/"+path, bytes.NewReader(raw))
 	if err != nil {
 		return err
+	}
+	if c.Registry != nil {
+		req.Header.Set("X-Node-Applied", strconv.FormatInt(c.Registry.applied.Load(), 10))
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Content-Type", "application/json")
@@ -154,10 +158,26 @@ func (c Client) PollCommands(ctx context.Context) ([]Command, error) {
 	var out struct {
 		Commands []Command `json:"commands"`
 		Bindings []string  `json:"bindings"`
+		Version  int64     `json:"version"`
+		Disabled bool      `json:"disabled"`
 	}
 	err := c.call(ctx, "sessions/commands", map[string]any{}, 200, &out)
+	if err == nil && out.Disabled {
+		if c.Registry != nil {
+			c.Registry.CancelAll()
+			c.Registry.mu.Lock()
+			if len(c.Registry.active) == 0 {
+				c.Registry.applied.Store(out.Version)
+			}
+			c.Registry.mu.Unlock()
+		}
+		return out.Commands, nil
+	}
 	if err == nil && len(out.Bindings) > 0 {
 		err = c.call(ctx, "sessions/applied", map[string]any{"bindings": out.Bindings}, 204, nil)
+	}
+	if err == nil && c.Registry != nil {
+		c.Registry.applied.Store(out.Version)
 	}
 	return out.Commands, err
 }
