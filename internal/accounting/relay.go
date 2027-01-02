@@ -90,7 +90,7 @@ func Run(ctx context.Context, window *Window, peer net.Addr, interrupt func(), t
 	flushDone := make(chan struct{})
 	go func() {
 		defer close(flushDone)
-		ticker := time.NewTicker(10 * time.Second)
+		ticker := time.NewTicker(5 * time.Second) // Bound idle tunnel revocation latency even without traffic.
 		defer ticker.Stop()
 		for {
 			select {
