@@ -164,12 +164,7 @@ func (c Client) PollCommands(ctx context.Context) ([]Command, error) {
 	err := c.call(ctx, "sessions/commands", map[string]any{}, 200, &out)
 	if err == nil && out.Disabled {
 		if c.Registry != nil {
-			c.Registry.CancelAll()
-			c.Registry.mu.Lock()
-			if len(c.Registry.active) == 0 {
-				c.Registry.applied.Store(out.Version)
-			}
-			c.Registry.mu.Unlock()
+			c.Registry.applyPolicy(out.Version, true)
 		}
 		return out.Commands, nil
 	}
@@ -177,7 +172,7 @@ func (c Client) PollCommands(ctx context.Context) ([]Command, error) {
 		err = c.call(ctx, "sessions/applied", map[string]any{"bindings": out.Bindings}, 204, nil)
 	}
 	if err == nil && c.Registry != nil {
-		c.Registry.applied.Store(out.Version)
+		c.Registry.applyPolicy(out.Version, false)
 	}
 	return out.Commands, err
 }

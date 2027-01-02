@@ -63,6 +63,26 @@ func TestDisabledNodeCancelsAll(t *testing.T) {
 			}
 		}()
 	}
-	r.CancelAll()
-	r.CancelAll()
+	r.applyPolicy(2, true)
+	r.applyPolicy(2, true)
+}
+
+func TestLateTunnelFencedUntilNewerEnable(t *testing.T) {
+	var r Registry
+	r.applyPolicy(2, true)
+	for _, v := range []int64{0, 1, 2} {
+		r.applyPolicy(v, false)
+		if _, err := r.Add("late", func() {}); err == nil {
+			t.Fatal("late admission during disablement")
+		}
+		if r.applied.Load() != 2 {
+			t.Fatal("stale revision acknowledged")
+		}
+	}
+	r.applyPolicy(3, false)
+	finish, err := r.Add("fresh", func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
 }

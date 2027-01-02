@@ -12,14 +12,19 @@ type activeTunnel struct {
 	done   chan struct{}
 }
 type Registry struct {
-	applied atomic.Int64
-	mu      sync.Mutex
-	active  map[string]*activeTunnel
+	applied  atomic.Int64
+	mu       sync.Mutex
+	disabled bool
+	revision int64
+	active   map[string]*activeTunnel
 }
 
 func (r *Registry) Add(id string, cancel context.CancelFunc) (func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.disabled {
+		return nil, errors.New("proxy disabled")
+	}
 	if id == "" || cancel == nil {
 		return nil, errors.New("invalid tunnel")
 	}
@@ -50,9 +55,22 @@ func (r *Registry) Disconnect(ctx context.Context, id string) (bool, error) {
 	}
 }
 
-// CancelAll interrupts idle and active relays when the node is disabled.
-func (r *Registry) CancelAll() {
+// Fence admission before taking the cancellation snapshot. A tunnel
+// authorized before disablement may still be waiting to register.
+func (r *Registry) applyPolicy(version int64, disabled bool) {
 	r.mu.Lock()
+	if version < r.revision || (version == r.revision && r.disabled && !disabled) {
+		r.mu.Unlock()
+		return
+	}
+	r.revision, r.disabled = version, disabled
+	if !disabled || len(r.active) == 0 {
+		r.applied.Store(version)
+	}
+	if !disabled {
+		r.mu.Unlock()
+		return
+	}
 	cancels := make([]context.CancelFunc, 0, len(r.active))
 	for _, t := range r.active {
 		cancels = append(cancels, t.cancel)
