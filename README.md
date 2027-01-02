@@ -134,3 +134,7 @@ For the opt-in plaintext SOCKS5 TCP listener and client settings, see the
 ## Administrative lifecycle
 
 Backend schema 152 sends administrative revisions with authenticated command polls. A disable interrupts registered relays, suppresses binding acknowledgments and revokes Backend tickets. Relay reports also recheck authorization every five seconds. Keep normal registration and settlement running. A same-region replacement needs a configured compatible endpoint, capacity and a fresh binding acknowledgment. Clients must reconnect to its address. Authentication remains session-only. No username or password fallback is supported.
+
+## Centralized provisioning
+
+See the [Platform operator guide](https://github.com/Wraplink/platform/blob/main/docs/node-provisioning.md) before installing or upgrading. Preserve existing IDs and environment files. Stage existing DNS identities on schema 152 before Backend migration 153. New registrations on the upgraded Backend remain disabled while heartbeats and configuration sync continue. Complete controlled validation from Platform, then explicitly enable in Network administration or the wizard. Never store real environment files, private keys or inventory in Git.
